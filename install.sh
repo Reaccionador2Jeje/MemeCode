@@ -22,7 +22,14 @@ esac
 
 command -v curl >/dev/null 2>&1 || fail "Falta cURL."
 command -v tar >/dev/null 2>&1 || fail "Falta tar."
-PYTHON="$(command -v python3 || command -v python || true)"
+PYTHON=""
+for candidate in /usr/bin/python3 /usr/local/bin/python3; do
+  if [ -x "$candidate" ] && "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' >/dev/null 2>&1; then
+    PYTHON="$candidate"
+    break
+  fi
+done
+[ -n "$PYTHON" ] || PYTHON="$(command -v python3 || command -v python || true)"
 [ -n "$PYTHON" ] || fail "Falta Python 3."
 "$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' || fail "Se requiere Python 3.10 o superior."
 
@@ -57,27 +64,18 @@ if [ "$USE_GLOBAL_MEMINGO" -eq 0 ]; then
 fi
 
 say "Preparando el entorno Python aislado..."
-# Debian may create venvs without pip (ensurepip is intentionally disabled).
-# Use the already-installed system pip to bootstrap packages INTO the temporary venv.
-# Never select pip from the existing MemeCode venv: during an update it may
-# still be on PATH and points at the old, pip-less environment.
-SYSTEM_PYTHON=""
-for candidate in /usr/bin/python3 /usr/local/bin/python3; do
-  if [ -x "$candidate" ] && "$candidate" -m pip --version >/dev/null 2>&1; then
-    SYSTEM_PYTHON="$candidate"
-    break
-  fi
-done
-[ -n "$SYSTEM_PYTHON" ] || fail "No se encontró pip en el Python del sistema (/usr/bin/python3)."
-"$PYTHON" -m venv "$TMP/venv" || fail "No se pudo crear venv. En Debian instala el paquete mínimo python3-venv."
-install_into_venv() {
-  "$SYSTEM_PYTHON" -m pip --python "$TMP/venv/bin/python" install "$@"
-}
+# Use the system interpreter and pip. Install dependencies with --target so
+# pip never needs to bootstrap itself inside Debian's pip-less venv.
+SYSTEM_PYTHON="$PYTHON"
+"$SYSTEM_PYTHON" -m pip --version >/dev/null 2>&1 || fail "El Python del sistema no tiene pip disponible."
+"$SYSTEM_PYTHON" -m venv "$TMP/venv" || fail "No se pudo crear venv. En Debian instala el paquete mínimo python3-venv."
+SITE_PACKAGES="$("$TMP/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || fail "No se pudo localizar site-packages."
+mkdir -p "$SITE_PACKAGES"
 if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
-  install_into_venv "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
+  "$SYSTEM_PYTHON" -m pip install --disable-pip-version-check --target "$SITE_PACKAGES" "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
 else
-  install_into_venv "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
-  "$TMP/venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible en el entorno privado."
+  "$SYSTEM_PYTHON" -m pip install --disable-pip-version-check --target "$SITE_PACKAGES" "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
+  "$SITE_PACKAGES/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible en el entorno privado."
 fi
 "$TMP/venv/bin/python" -m py_compile "$TMP/app/runtime/agent.py" "$TMP/app/runtime/host_bridge.py" "$TMP/app/runtime/tui.py" "$TMP/app/neural/agent.py" "$TMP/app/neural/planner.py" || fail "Falló la comprobación de Python."
 if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
