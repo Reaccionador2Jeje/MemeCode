@@ -34,11 +34,27 @@ curl -fL --retry 3 "https://codeload.github.com/Reaccionador2Jeje/MemeCode/tar.g
 mkdir "$TMP/app"
 tar -xzf "$TMP/memecode.tgz" -C "$TMP/app" --strip-components=1 || fail "Archivo de MemeCode inválido."
 [ -f "$TMP/app/runtime/agent.py" ] || fail "El archivo no contiene el runtime esperado."
-say "Descargando Memingo..."
-curl -fL --retry 3 "https://codeload.github.com/Reaccionador2Jeje/Memingo/tar.gz/refs/heads/feat/arch-aur-packaging" -o "$TMP/memingo.tgz" || fail "Descarga de Memingo fallida."
-mkdir "$TMP/memingo"
-tar -xzf "$TMP/memingo.tgz" -C "$TMP/memingo" --strip-components=1 || fail "Archivo de Memingo inválido."
-[ -f "$TMP/memingo/pyproject.toml" ] || fail "No se encontró el paquete Memingo."
+# Reuse the user's existing Memingo when it can execute MemeCode's policy core.
+# Only download/build Memingo when no compatible global CLI is available.
+MEMINGO_BIN="$(command -v memingo || true)"
+USE_GLOBAL_MEMINGO=0
+if [ -n "$MEMINGO_BIN" ]; then
+  say "Comprobando Memingo existente ($MEMINGO_BIN)..."
+  if "$MEMINGO_BIN" run "$TMP/app/src/agent_core.mgo" > "$TMP/core.json" 2>/dev/null &&
+     "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d,dict) and isinstance(d.get("policy"),list)' "$TMP/core.json" 2>/dev/null; then
+    USE_GLOBAL_MEMINGO=1
+    say "Memingo global compatible: se reutilizará; no se descargará otra copia."
+  else
+    say "El Memingo global no ejecuta el núcleo requerido; se usará la versión del proyecto."
+  fi
+fi
+if [ "$USE_GLOBAL_MEMINGO" -eq 0 ]; then
+  say "Descargando Memingo (solo porque no hay una versión global compatible)..."
+  curl -fL --retry 3 "https://codeload.github.com/Reaccionador2Jeje/Memingo/tar.gz/refs/heads/feat/arch-aur-packaging" -o "$TMP/memingo.tgz" || fail "Descarga de Memingo fallida."
+  mkdir "$TMP/memingo"
+  tar -xzf "$TMP/memingo.tgz" -C "$TMP/memingo" --strip-components=1 || fail "Archivo de Memingo inválido."
+  [ -f "$TMP/memingo/pyproject.toml" ] || fail "No se encontró el paquete Memingo."
+fi
 
 if [ -e "$APP_DIR" ]; then
   [ -d "$APP_DIR" ] && [ -f "$APP_DIR/runtime/agent.py" ] || fail "$APP_DIR existe y no parece una instalación de MemeCode."
@@ -57,7 +73,11 @@ fi
 
 say "Preparando el entorno Python aislado..."
 [ -x "$APP_DIR/.venv/bin/python" ] || "$PYTHON" -m venv "$APP_DIR/.venv" || fail "No se pudo crear venv. En Debian instala python3-venv."
-"$APP_DIR/.venv/bin/python" -m pip install --upgrade "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
+if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
+  "$APP_DIR/.venv/bin/python" -m pip install --upgrade "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
+else
+  "$APP_DIR/.venv/bin/python" -m pip install --upgrade "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
+fi
 "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/runtime/agent.py" "$APP_DIR/runtime/host_bridge.py" "$APP_DIR/runtime/tui.py" "$APP_DIR/neural/agent.py" "$APP_DIR/neural/planner.py" || fail "Falló la comprobación de Python."
 "$APP_DIR/.venv/bin/python" -m memingo --help >/dev/null 2>&1 || "$APP_DIR/.venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible."
 
