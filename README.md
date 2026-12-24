@@ -69,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $installer
 
 The installer creates a private Python environment and adds MemeCode's command folder to your user PATH. Open a new terminal after installation if `memecode` is not found immediately.
 
-The Unix installer downloads MemeCode and Memingo source archives directly with cURL; Git is not required. It installs Memingo in a private Python environment and does not modify a global Memingo installation. Updates reuse that private environment. Windows continues to use the PowerShell installer.
+The Unix installer downloads MemeCode directly with cURL; Git is not required. It first checks whether an existing `memingo` command can execute MemeCode's policy core and reuses it when compatible, avoiding a second Memingo download. If no compatible command is available, it downloads and installs the project's Memingo runtime in a private Python environment. Updates reuse the private environment. Windows continues to use the PowerShell installer.
 
 ## Run
 
