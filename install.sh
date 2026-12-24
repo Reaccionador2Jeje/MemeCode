@@ -56,33 +56,34 @@ if [ "$USE_GLOBAL_MEMINGO" -eq 0 ]; then
   [ -f "$TMP/memingo/pyproject.toml" ] || fail "No se encontró el paquete Memingo."
 fi
 
-if [ -e "$APP_DIR" ]; then
-  [ -d "$APP_DIR" ] && [ -f "$APP_DIR/runtime/agent.py" ] || fail "$APP_DIR existe y no parece una instalación de MemeCode."
-  say "Actualizando MemeCode; conservando el entorno privado..."
-  [ ! -d "$APP_DIR/.venv" ] || mv "$APP_DIR/.venv" "$TMP/venv"
-  mv "$APP_DIR" "$TMP/old-app"
-  if ! mv "$TMP/app" "$APP_DIR"; then
-    mv "$TMP/old-app" "$APP_DIR"
-    [ ! -d "$TMP/venv" ] || mv "$TMP/venv" "$APP_DIR/.venv"
-    fail "No se pudo instalar la actualización; instalación anterior restaurada."
-  fi
-  [ ! -d "$TMP/venv" ] || mv "$TMP/venv" "$APP_DIR/.venv"
-else
-  mv "$TMP/app" "$APP_DIR"
-fi
-
 say "Preparando el entorno Python aislado..."
-[ -x "$APP_DIR/.venv/bin/python" ] || "$PYTHON" -m venv "$APP_DIR/.venv" || fail "No se pudo crear venv. En Debian instala python3-venv."
+# Debian may create venvs without pip (ensurepip is intentionally disabled).
+# Use the already-installed system pip to bootstrap packages INTO the temporary venv.
+PIP="$(command -v pip3 || command -v pip || true)"
+[ -n "$PIP" ] || fail "No se encontró pip3/pip en el sistema."
+"$PYTHON" -m venv "$TMP/venv" || fail "No se pudo crear venv. En Debian instala el paquete mínimo python3-venv."
 if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
-  "$APP_DIR/.venv/bin/python" -m pip install --upgrade "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
+  "$PIP" --python "$TMP/venv/bin/python" install "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
 else
-  "$APP_DIR/.venv/bin/python" -m pip install --upgrade "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
+  "$PIP" --python "$TMP/venv/bin/python" install "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
+  "$TMP/venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible en el entorno privado."
 fi
-"$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/runtime/agent.py" "$APP_DIR/runtime/host_bridge.py" "$APP_DIR/runtime/tui.py" "$APP_DIR/neural/agent.py" "$APP_DIR/neural/planner.py" || fail "Falló la comprobación de Python."
+"$TMP/venv/bin/python" -m py_compile "$TMP/app/runtime/agent.py" "$TMP/app/runtime/host_bridge.py" "$TMP/app/runtime/tui.py" "$TMP/app/neural/agent.py" "$TMP/app/neural/planner.py" || fail "Falló la comprobación de Python."
 if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
   "$MEMINGO_BIN" --help >/dev/null 2>&1 || fail "El Memingo global dejó de estar disponible."
-else
-  "$APP_DIR/.venv/bin/python" -m memingo --help >/dev/null 2>&1 || "$APP_DIR/.venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible."
+fi
+mv "$TMP/venv" "$TMP/app/.venv"
+
+# Do not touch the working installation until every download, dependency and
+# syntax check has succeeded. Keep a rollback copy until the new tree is in place.
+if [ -e "$APP_DIR" ]; then
+  [ -d "$APP_DIR" ] && [ -f "$APP_DIR/runtime/agent.py" ] || fail "$APP_DIR existe y no parece una instalación de MemeCode."
+  say "Reemplazando la instalación anterior (conservando rollback)..."
+  mv "$APP_DIR" "$TMP/old-app"
+fi
+if ! mv "$TMP/app" "$APP_DIR"; then
+  if [ -d "$TMP/old-app" ]; then mv "$TMP/old-app" "$APP_DIR"; fi
+  fail "No se pudo activar la nueva instalación; se restauró la anterior."
 fi
 
 cat > "$BIN_DIR/memecode" <<'LAUNCHER'
