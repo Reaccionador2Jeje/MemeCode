@@ -79,7 +79,11 @@ else
   "$APP_DIR/.venv/bin/python" -m pip install --upgrade "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
 fi
 "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/runtime/agent.py" "$APP_DIR/runtime/host_bridge.py" "$APP_DIR/runtime/tui.py" "$APP_DIR/neural/agent.py" "$APP_DIR/neural/planner.py" || fail "Falló la comprobación de Python."
-"$APP_DIR/.venv/bin/python" -m memingo --help >/dev/null 2>&1 || "$APP_DIR/.venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible."
+if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
+  "$MEMINGO_BIN" --help >/dev/null 2>&1 || fail "El Memingo global dejó de estar disponible."
+else
+  "$APP_DIR/.venv/bin/python" -m memingo --help >/dev/null 2>&1 || "$APP_DIR/.venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible."
+fi
 
 cat > "$BIN_DIR/memecode" <<'LAUNCHER'
 #!/bin/sh
@@ -92,7 +96,7 @@ case "${1:-}" in
   doctor)
     echo "MemeCode: instalación encontrada"
     "$PY" --version
-    "$APP_DIR/.venv/bin/memingo" --help >/dev/null 2>&1 && echo "Memingo privado: OK"
+    if command -v memingo >/dev/null 2>&1; then memingo --help >/dev/null 2>&1 && echo "Memingo del sistema: OK"; elif [ -x "$APP_DIR/.venv/bin/memingo" ]; then "$APP_DIR/.venv/bin/memingo" --help >/dev/null 2>&1 && echo "Memingo privado: OK"; else echo "Memingo: NO DISPONIBLE"; exit 1; fi
     "$PY" -m py_compile "$AGENT" "$APP_DIR/runtime/host_bridge.py" "$APP_DIR/runtime/tui.py" "$APP_DIR/neural/agent.py" "$APP_DIR/neural/planner.py" && echo "Python + TUI + Neural: OK"
     ;;
   setup) exec "$PY" "$AGENT" --setup ;;
