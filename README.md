@@ -24,13 +24,13 @@ MemeCode 2.0 begins a staged migration to a `.mgo`-first core. The new `src/meme
 
 ```sh
 pkg update
-pkg install git python curl
+pkg install python curl
 curl -fsSL https://raw.githubusercontent.com/Reaccionador2Jeje/MemeCode/main/install.sh | sh
 ```
 
 ### Linux
 
-Install Git, Python 3 with venv support, and curl, then run:
+Install Python 3.10+ with venv support, cURL, and tar, then run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Reaccionador2Jeje/MemeCode/main/install.sh | sh
@@ -38,10 +38,10 @@ curl -fsSL https://raw.githubusercontent.com/Reaccionador2Jeje/MemeCode/main/ins
 
 ### macOS
 
-Install Git, Python 3, and curl. Homebrew users can run:
+Install Python 3.10+, cURL, and tar. Homebrew users can run:
 
 ```sh
-brew install git python
+brew install python
 ```
 
 Then run:
@@ -69,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $installer
 
 The installer creates a private Python environment and adds MemeCode's command folder to your user PATH. Open a new terminal after installation if `memecode` is not found immediately.
 
-All installers download MemeCode and Memingo, create an isolated Python environment, and install Memingo automatically. You do not need to clone or install Memingo separately.
+The Unix installer downloads MemeCode and Memingo source archives directly with cURL; Git is not required. It installs Memingo in a private Python environment and does not modify a global Memingo installation. Updates reuse that private environment. Windows continues to use the PowerShell installer.
 
 ## Run
 
@@ -194,7 +194,7 @@ See [docs/MIGRATION_MEMINGO.md](docs/MIGRATION_MEMINGO.md) for scope and migrati
 - `runtime/host_bridge.py`: workspace-scoped file and command bridge.
 - `runtime/agent.py`: multi-protocol model adapters, compatibility fallbacks, tool loop, approvals, Git/GitHub tools, review cycle, chat, and history.
 - `docs/PROVIDERS.md`: supported provider protocols, setup examples, and diagnostics.
-- `install.sh`: Termux, Linux, and macOS installer.
+- `install.sh`: cURL-based Termux, Linux, and macOS installer (Git not required).
 - `runtime/tui.py`: Textual terminal interface, including interactive approval dialogs.
 - `requirements.txt`: TUI dependency.
 - `install.ps1`: Windows PowerShell installer.
