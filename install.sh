@@ -59,13 +59,24 @@ fi
 say "Preparando el entorno Python aislado..."
 # Debian may create venvs without pip (ensurepip is intentionally disabled).
 # Use the already-installed system pip to bootstrap packages INTO the temporary venv.
-PIP="$(command -v pip3 || command -v pip || true)"
-[ -n "$PIP" ] || fail "No se encontró pip3/pip en el sistema."
+# Never select pip from the existing MemeCode venv: during an update it may
+# still be on PATH and points at the old, pip-less environment.
+SYSTEM_PYTHON=""
+for candidate in /usr/bin/python3 /usr/local/bin/python3; do
+  if [ -x "$candidate" ] && "$candidate" -m pip --version >/dev/null 2>&1; then
+    SYSTEM_PYTHON="$candidate"
+    break
+  fi
+done
+[ -n "$SYSTEM_PYTHON" ] || fail "No se encontró pip en el Python del sistema (/usr/bin/python3)."
 "$PYTHON" -m venv "$TMP/venv" || fail "No se pudo crear venv. En Debian instala el paquete mínimo python3-venv."
+install_into_venv() {
+  "$SYSTEM_PYTHON" -m pip --python "$TMP/venv/bin/python" install "$@"
+}
 if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
-  "$PIP" --python "$TMP/venv/bin/python" install "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
+  install_into_venv "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
 else
-  "$PIP" --python "$TMP/venv/bin/python" install "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
+  install_into_venv "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
   "$TMP/venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible en el entorno privado."
 fi
 "$TMP/venv/bin/python" -m py_compile "$TMP/app/runtime/agent.py" "$TMP/app/runtime/host_bridge.py" "$TMP/app/runtime/tui.py" "$TMP/app/neural/agent.py" "$TMP/app/neural/planner.py" || fail "Falló la comprobación de Python."
