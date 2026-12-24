@@ -1,9 +1,9 @@
 #!/bin/sh
 # cURL-only source installer for MemeCode (Git is not required).
 set -eu
-APP_DIR="\${MEMECODE_HOME:-$HOME/.local/share/memecode}"
-if [ -n "\${TERMUX_VERSION:-}" ] && [ -n "\${PREFIX:-}" ] && [ -d "$PREFIX/bin" ]; then BIN_DIR="$PREFIX/bin"; else BIN_DIR="$HOME/.local/bin"; fi
-ACTION="\${1:-install}"
+APP_DIR="${MEMECODE_HOME:-$HOME/.local/share/memecode}"
+if [ -n "${TERMUX_VERSION:-}" ] && [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ]; then BIN_DIR="$PREFIX/bin"; else BIN_DIR="$HOME/.local/bin"; fi
+ACTION="${1:-install}"
 say() { printf '\n[MemeCode] %s\n' "$*"; }
 fail() { say "ERROR: $*"; exit 1; }
 
@@ -60,11 +60,11 @@ say "Preparando el entorno Python aislado..."
 cat > "$BIN_DIR/memecode" <<'LAUNCHER'
 #!/bin/sh
 set -eu
-APP_DIR="\${MEMECODE_HOME:-$HOME/.local/share/memecode}"
+APP_DIR="${MEMECODE_HOME:-$HOME/.local/share/memecode}"
 PY="$APP_DIR/.venv/bin/python"
 AGENT="$APP_DIR/runtime/agent.py"
 [ -x "$PY" ] && [ -f "$AGENT" ] || { echo "MemeCode no está instalado." >&2; exit 1; }
-case "\${1:-}" in
+case "${1:-}" in
   doctor)
     echo "MemeCode: instalación encontrada"
     "$PY" --version
@@ -72,7 +72,7 @@ case "\${1:-}" in
     "$PY" -m py_compile "$AGENT" "$APP_DIR/runtime/host_bridge.py" "$APP_DIR/runtime/tui.py" "$APP_DIR/neural/agent.py" "$APP_DIR/neural/planner.py" && echo "Python + TUI + Neural: OK"
     ;;
   setup) exec "$PY" "$AGENT" --setup ;;
-  neural) shift; export PYTHONPATH="$APP_DIR\${PYTHONPATH:+:$PYTHONPATH}"; exec "$PY" -m neural.agent --workspace "$PWD" "$@" ;;
+  neural) shift; export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"; exec "$PY" -m neural.agent --workspace "$PWD" "$@" ;;
   update) exec sh "$APP_DIR/install.sh" update ;;
   uninstall) exec sh "$APP_DIR/install.sh" uninstall ;;
   help|-h|--help) echo "Uso: memecode [setup|doctor|neural|update|uninstall|tarea...]" ;;
@@ -85,10 +85,10 @@ chmod +x "$BIN_DIR/memecode"
 cat > "$BIN_DIR/memecode-neural" <<'NEURAL'
 #!/bin/sh
 set -eu
-APP_DIR="\${MEMECODE_HOME:-$HOME/.local/share/memecode}"
+APP_DIR="${MEMECODE_HOME:-$HOME/.local/share/memecode}"
 PY="$APP_DIR/.venv/bin/python"
 [ -x "$PY" ] || { echo "MemeCode no está instalado." >&2; exit 1; }
-export PYTHONPATH="$APP_DIR\${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 exec "$PY" -m neural.agent --workspace "$PWD" "$@"
 NEURAL
 chmod +x "$BIN_DIR/memecode-neural"
