@@ -64,18 +64,20 @@ if [ "$USE_GLOBAL_MEMINGO" -eq 0 ]; then
 fi
 
 say "Preparando el entorno Python aislado..."
-# Use the system interpreter and pip. Install dependencies with --target so
-# pip never needs to bootstrap itself inside Debian's pip-less venv.
-SYSTEM_PYTHON="$PYTHON"
-"$SYSTEM_PYTHON" -m pip --version >/dev/null 2>&1 || fail "El Python del sistema no tiene pip disponible."
-"$SYSTEM_PYTHON" -m venv "$TMP/venv" || fail "No se pudo crear venv. En Debian instala el paquete mínimo python3-venv."
-SITE_PACKAGES="$("$TMP/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || fail "No se pudo localizar site-packages."
-mkdir -p "$SITE_PACKAGES"
-if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
-  "$SYSTEM_PYTHON" -m pip install --disable-pip-version-check --target "$SITE_PACKAGES" "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal."
-else
-  "$SYSTEM_PYTHON" -m pip install --disable-pip-version-check --target "$SITE_PACKAGES" "$TMP/memingo" "textual>=0.80,<2" || fail "Falló la instalación de dependencias."
-  "$SITE_PACKAGES/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible en el entorno privado."
+# Debian may have pip only in the system installation, while venv has no pip.
+# Select an absolute system pip executable and target the temporary interpreter
+# explicitly. Never invoke the old MemeCode venv's Python or pip.
+PIP=""
+for candidate in /usr/bin/pip3 /usr/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip; do
+  if [ -x "$candidate" ]; then PIP="$candidate"; break; fi
+done
+[ -n "$PIP" ] || fail "No se encontró pip del sistema en /usr/bin o /usr/local/bin."
+"$PIP" --version >/dev/null 2>&1 || fail "El pip del sistema no puede ejecutarse."
+"$PYTHON" -m venv "$TMP/venv" || fail "No se pudo crear venv. En Debian instala el paquete mínimo python3-venv."
+"$PIP" --python "$TMP/venv/bin/python" --disable-pip-version-check install "textual>=0.80,<2" || fail "Falló la instalación de la interfaz terminal usando pip del sistema."
+if [ "$USE_GLOBAL_MEMINGO" -eq 0 ]; then
+  "$PIP" --python "$TMP/venv/bin/python" --disable-pip-version-check install "$TMP/memingo" || fail "Falló la instalación de Memingo en el entorno privado."
+  "$TMP/venv/bin/memingo" --help >/dev/null 2>&1 || fail "Memingo no quedó disponible en el entorno privado."
 fi
 "$TMP/venv/bin/python" -m py_compile "$TMP/app/runtime/agent.py" "$TMP/app/runtime/host_bridge.py" "$TMP/app/runtime/tui.py" "$TMP/app/neural/agent.py" "$TMP/app/neural/planner.py" || fail "Falló la comprobación de Python."
 if [ "$USE_GLOBAL_MEMINGO" -eq 1 ]; then
