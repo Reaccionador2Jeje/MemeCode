@@ -45,7 +45,11 @@ if [ -e "$APP_DIR" ]; then
   say "Actualizando MemeCode; conservando el entorno privado..."
   [ ! -d "$APP_DIR/.venv" ] || mv "$APP_DIR/.venv" "$TMP/venv"
   mv "$APP_DIR" "$TMP/old-app"
-  if ! mv "$TMP/app" "$APP_DIR"; then mv "$TMP/old-app" "$APP_DIR"; fail "No se pudo instalar la actualización; instalación anterior restaurada."; fi
+  if ! mv "$TMP/app" "$APP_DIR"; then
+    mv "$TMP/old-app" "$APP_DIR"
+    [ ! -d "$TMP/venv" ] || mv "$TMP/venv" "$APP_DIR/.venv"
+    fail "No se pudo instalar la actualización; instalación anterior restaurada."
+  fi
   [ ! -d "$TMP/venv" ] || mv "$TMP/venv" "$APP_DIR/.venv"
 else
   mv "$TMP/app" "$APP_DIR"
@@ -92,7 +96,6 @@ export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 exec "$PY" -m neural.agent --workspace "$PWD" "$@"
 NEURAL
 chmod +x "$BIN_DIR/memecode-neural"
-cp "$APP_DIR/install.sh" "$TMP/install.sh" 2>/dev/null || true
 # The installer is part of the downloaded source tree.
 [ -f "$APP_DIR/install.sh" ] || fail "No se encontró install.sh en el código descargado."
 say "Instalación completada. Ejecuta: memecode doctor"
