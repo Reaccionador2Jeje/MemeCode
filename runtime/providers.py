@@ -7,14 +7,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+try:
+    from . import horde
+except ImportError:
+    import horde
+
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 GROQ_URL = "https://api.groq.com/openai/v1"
 OLLAMA_URL = "http://127.0.0.1:11434/v1"
 OPENAI_URL = "https://api.openai.com/v1"
 ANTHROPIC_URL = "https://api.anthropic.com/v1"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_MODEL = "openrouter/free"
-DEFAULT_BASE_URL = OPENROUTER_URL
+OPENROUTER_FREE_MODEL = "openrouter/free"
+DEFAULT_MODEL = horde.AUTO_MODEL
+DEFAULT_BASE_URL = horde.BASE_URL
 
 
 @dataclass(frozen=True)
@@ -34,7 +40,9 @@ class Preset:
 OR_KEYS = "https://openrouter.ai/settings/keys"
 GROQ_KEYS = "https://console.groq.com/keys"
 PRESETS = (
-    Preset("free-auto", "OpenRouter · Automático", DEFAULT_MODEL, OPENROUTER_URL, "free", OR_KEYS, "OPENROUTER_API_KEY", "Selecciona modelos gratuitos disponibles. Su identidad puede variar entre peticiones."),
+    Preset("horde-auto", "AI Horde · Automático sin cuenta", horde.AUTO_MODEL, horde.BASE_URL, "anonymous", description=horde.PRIVACY_NOTICE),
+    Preset("horde-other", "AI Horde · Otro modelo del catálogo", "", horde.BASE_URL, "anonymous", description=horde.PRIVACY_NOTICE, editable_model=True),
+    Preset("free-auto", "OpenRouter · Automático", OPENROUTER_FREE_MODEL, OPENROUTER_URL, "free", OR_KEYS, "OPENROUTER_API_KEY", "Selecciona modelos gratuitos disponibles. Su identidad puede variar entre peticiones."),
     Preset("gemma31", "OpenRouter · Gemma 4 31B", "google/gemma-4-31b-it:free", OPENROUTER_URL, "free", OR_KEYS, "OPENROUTER_API_KEY", "Modelo fijo, variante gratuita; sujeto a disponibilidad."),
     Preset("gemma26", "OpenRouter · Gemma 4 26B", "google/gemma-4-26b-a4b-it:free", OPENROUTER_URL, "free", OR_KEYS, "OPENROUTER_API_KEY", "Modelo fijo, variante gratuita; sujeto a disponibilidad."),
     Preset("free-other", "OpenRouter · Otro modelo :free", "", OPENROUTER_URL, "free", OR_KEYS, "OPENROUTER_API_KEY", "Introduce un ID que termine en :free. No se aceptan rutas de pago.", editable_model=True),
@@ -50,7 +58,7 @@ PRESETS = (
     Preset("custom", "Conexión personalizada", "", "", "pro", description="API compatible con OpenAI, Anthropic o Gemini. El coste no se puede verificar.", editable_model=True, editable_url=True),
 )
 PRESET_BY_ID = {p.id: p for p in PRESETS}
-TIER_LABELS = {"free": "GRATIS", "quota": "CUOTA FREE (confirmar)", "local": "LOCAL", "pro": "PRO / COSTE NO VERIFICADO"}
+TIER_LABELS = {"anonymous": "SIN CLAVE", "free": "GRATIS", "quota": "CUOTA FREE (confirmar)", "local": "LOCAL", "pro": "PRO / COSTE NO VERIFICADO"}
 
 
 def normalize_url(url: str) -> str:
@@ -91,6 +99,25 @@ def is_local_endpoint(url: str) -> bool:
         return False
 
 
+def is_horde_endpoint(url: str) -> bool:
+    try:
+        return normalize_url(url) in {horde.BASE_URL, horde.BASE_URL + "/chat/completions"}
+    except ValueError:
+        return False
+
+
+def keyless_endpoint(url: str) -> bool:
+    return is_horde_endpoint(url) or is_local_endpoint(url)
+
+
+def horde_model_preset(model: horde.Model) -> Preset:
+    detail = (f"{horde.PRIVACY_NOTICE} Trabajadores: {model.workers}. "
+              f"Contexto anunciado: {model.context} tokens. "
+              f"Herramientas: {'sí' if model.supports_tools else 'solo chat'}.")
+    return Preset("horde-model:" + model.id, "AI Horde · " + model.label,
+                  model.id, horde.BASE_URL, "anonymous", description=detail)
+
+
 def is_openrouter_free(model: str, url: str) -> bool:
     try:
         # Restrict to the actual Chat Completions endpoint, not arbitrary paths.
@@ -98,11 +125,15 @@ def is_openrouter_free(model: str, url: str) -> bool:
     except ValueError:
         return False
     return endpoint in {OPENROUTER_URL, OPENROUTER_URL + "/chat/completions"} and (
-        model == DEFAULT_MODEL or (model.endswith(":free") and "/" in model and not any(c.isspace() for c in model)))
+        model == OPENROUTER_FREE_MODEL or (model.endswith(":free") and "/" in model and not any(c.isspace() for c in model)))
 
 
 def tier_for(model: str, url: str) -> str:
     normalized = normalize_url(url)
+    if is_horde_endpoint(normalized):
+        if model != horde.AUTO_MODEL and not horde.eligible_id(model):
+            raise ValueError("Elige un modelo AI Horde válido del catálogo.")
+        return "anonymous"
     if is_openrouter_free(model, normalized):
         return "free"
     if normalized in {GROQ_URL, GROQ_URL + "/chat/completions"} and any(
@@ -121,6 +152,8 @@ def preset_for(model: str, url: str) -> Preset:
         for p in PRESETS:
             if p.url and p.model and p.model == model and endpoint_id(p.url) == identity:
                 return p
+        if is_horde_endpoint(url):
+            return PRESET_BY_ID["horde-other"]
         if is_openrouter_free(model, url):
             return PRESET_BY_ID["free-other"]
         for p in PRESETS:
@@ -162,7 +195,7 @@ def validation_error(settings: dict[str, str], *, require_key: bool = True) -> s
         return "Este modelo no es una ruta gratuita verificada. Selecciona un modelo GRATIS/LOCAL o autoriza Pro expresamente en /setup."
     if tier == "quota" and not paid and settings.get("MEMECODE_CONFIRM_QUOTA") != "1":
         return "Confirma en /setup que usas una cuenta Groq Free sin facturación."
-    if require_key and not is_local_endpoint(url) and not settings.get("MEMECODE_API_KEY", "").strip():
+    if require_key and not keyless_endpoint(url) and not settings.get("MEMECODE_API_KEY", "").strip():
         return "Falta la API key de este proveedor. Abre /setup o configura su variable de entorno."
     return ""
 
@@ -181,4 +214,4 @@ def describe(settings: dict[str, str]) -> str:
         tier = tier_for(model, url)
     except ValueError:
         return "Conexión inválida"
-    return f"{TIER_LABELS[tier]} · {model}"
+    return f"{TIER_LABELS[tier]} · {'AI Horde automático' if model == horde.AUTO_MODEL else model}"

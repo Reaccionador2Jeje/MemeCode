@@ -13,10 +13,11 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Select, Static
 
 try:
-    from . import agent, providers
+    from . import agent, providers, horde
 except ImportError:
     import agent
     import providers
+    import horde
 
 
 class ApprovalScreen(ModalScreen[bool]):
@@ -54,6 +55,8 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
     #provider-actions { height: 3; align-horizontal: right; }
     #provider-note { height: auto; color: $text-muted; margin: 1 0; }
     #key-note { height: auto; color: $text-muted; }
+    #horde-note { height: auto; color: $text-muted; }
+    #horde-refresh { margin: 1 0; }
     """
 
     def __init__(self) -> None:
@@ -75,11 +78,14 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
                 yield Checkbox("Mostrar modelos Pro y conexiones personalizadas", value=self.show_pro, id="show-pro")
                 yield Select(self.options(self.show_pro), value=self.active_id, allow_blank=False, id="preset")
                 yield Static("", id="provider-note", markup=False)
+                yield Button("Ver modelos anónimos en línea", id="horde-refresh")
+                yield Select([], prompt="Elige un modelo comunitario", allow_blank=True, id="horde-live", disabled=True)
+                yield Static("El modo automático consulta el catálogo al enviar una tarea.", id="horde-note", markup=False)
                 yield Label("Modelo (ID API)")
                 yield Input(id="model")
                 yield Label("URL base")
                 yield Input(id="base-url")
-                yield Label("API key (oculta; no se muestra la guardada)")
+                yield Label("API key (oculta; no se muestra la guardada)", id="api-key-label")
                 yield Input(password=True, id="api-key")
                 yield Static("", id="key-note", markup=False)
                 yield Checkbox("Eliminar clave guardada de esta conexión", id="forget-key")
@@ -101,8 +107,12 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
         url_input.disabled = not preset.editable_url
         self.query_one("#api-key", Input).value = ""
         self.query_one("#forget-key", Checkbox).value = False
-        self.query_one("#api-key", Input).disabled = preset.tier == "local"
-        self.query_one("#forget-key", Checkbox).disabled = preset.tier == "local"
+        keyless = preset.tier in {"local", "anonymous"}
+        self.query_one("#api-key", Input).display = not keyless
+        self.query_one("#api-key", Input).disabled = keyless
+        self.query_one("#api-key-label", Label).display = not keyless
+        self.query_one("#forget-key", Checkbox).display = not keyless
+        self.query_one("#forget-key", Checkbox).disabled = keyless
         consent = self.query_one("#consent", Checkbox)
         consent.display = preset.tier in {"pro", "quota"}
         consent.value = False
@@ -116,7 +126,9 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
 
     def update_key_note(self) -> None:
         url = self.query_one("#base-url", Input).value
-        if providers.is_local_endpoint(url):
+        if providers.is_horde_endpoint(url):
+            note = "Sin cuenta, sin API key y sin datos de pago. No se enviarán credenciales."
+        elif providers.is_local_endpoint(url):
             note = "Servidor local: no requiere API key."
         elif agent.saved_provider_key(url, self.values):
             note = "Hay una clave guardada para esta URL. Deja el campo vacío para conservarla."
@@ -134,7 +146,7 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
         select = self.query_one("#preset", Select)
         previous = self.active_id
         if not self.show_pro and providers.PRESET_BY_ID[previous].tier == "pro":
-            previous = "free-auto"
+            previous = "horde-auto"
         select.set_options(self.options(self.show_pro))
         select.value = previous
         # set_options resets the selection. Apply immediately, even if it is
@@ -149,12 +161,50 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
             return
         self.apply_preset(providers.PRESET_BY_ID[event.value], restore=event.value == self.initial.id)
 
+    @on(Button.Pressed, "#horde-refresh")
+    def refresh_horde(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.query_one("#horde-refresh", Button).disabled = True
+        self.query_one("#horde-note", Static).update("Consultando modelos comunitarios…")
+        self.load_horde_models()
+
+    @work(thread=True, exclusive=True, group="horde-catalog")
+    def load_horde_models(self) -> None:
+        try:
+            models = [m for m in horde.discover() if m.supports_tools and m.context >= 8192 and m.max_output >= 512]
+            self.app.call_from_thread(self.show_horde_models, models, "")
+        except horde.HordeError as exc:
+            self.app.call_from_thread(self.show_horde_models, [], str(exc))
+
+    def show_horde_models(self, models: list[horde.Model], error: str = "") -> None:
+        # If the user already closed this modal, do not touch a detached screen.
+        if not self.is_mounted or self.app.screen is not self:
+            return
+        self.query_one("#horde-refresh", Button).disabled = False
+        select = self.query_one("#horde-live", Select)
+        select.set_options([(f"{m.label} · {m.workers} nodos · {m.context // 1024}k contexto", m.id)
+                            for m in models])
+        select.disabled = not models
+        note = error or (f"{len(models)} modelos con herramientas disponibles ahora." if models
+                         else "No hay modelos de programación en línea ahora. Prueba más tarde.")
+        self.query_one("#horde-note", Static).update(note)
+
+    @on(Select.Changed, "#horde-live")
+    def select_horde_model(self, event: Select.Changed) -> None:
+        if not isinstance(event.value, str) or not horde.eligible_id(event.value):
+            return
+        self.apply_preset(providers.PRESET_BY_ID["horde-other"])
+        self.query_one("#preset", Select).value = "horde-other"
+        self.query_one("#model", Input).value = event.value
+
     @on(Input.Changed, "#base-url")
     def change_url(self, event: Input.Changed) -> None:
         self.update_key_note()
 
     @on(Button.Pressed)
     def choose(self, event: Button.Pressed) -> None:
+        if event.button.id not in {"cancel", "save"}:
+            return
         if event.button.id == "cancel":
             self.dismiss(None)
             return
@@ -173,7 +223,7 @@ class ProviderScreen(ModalScreen[dict[str, str] | None]):
             return
         values = {
             "MEMECODE_MODEL": model, "MEMECODE_BASE_URL": base_url,
-            "MEMECODE_API_KEY": "" if tier == "local" else key,
+            "MEMECODE_API_KEY": "" if tier in {"local", "anonymous"} else key,
             "MEMECODE_ALLOW_PAID": "1" if tier == "pro" and self.show_pro and consent else "0",
             "MEMECODE_CONFIRM_QUOTA": "1" if tier == "quota" and consent else "0",
             "_forget_key": "1" if self.query_one("#forget-key", Checkbox).value else "0",
@@ -219,6 +269,9 @@ class MemeCodeApp(App[None]):
         if error:
             self.write_message("Sistema", "Modelo preconfigurado: " + providers.describe(settings) + "\n"
                                + error + " Usa /models para elegir una conexión.", "system-message")
+        elif providers.is_horde_endpoint(settings["MEMECODE_BASE_URL"]):
+            self.write_message("Sistema", "Listo: AI Horde anónimo. Escribe una tarea directamente o usa /test.\n"
+                               + horde.PRIVACY_NOTICE, "system-message")
         else:
             self.write_message("Sistema", "Conexión configurada. Usa /test para comprobarla antes de trabajar.", "system-message")
         self.query_one("#prompt", Input).focus()
@@ -297,6 +350,8 @@ class MemeCodeApp(App[None]):
                 message += "\nLas variables de entorno mantienen activa otra conexión."
             error = providers.validation_error(active)
             message += "\n" + (error or "Usa /test para comprobar el acceso.")
+            if providers.is_horde_endpoint(active["MEMECODE_BASE_URL"]):
+                message += "\n" + horde.PRIVACY_NOTICE
             self.write_message("Sistema", message, "system-message")
         except (OSError, agent.AgentError) as exc:
             self.notify(f"No se pudo guardar: {exc}", severity="error")
@@ -351,7 +406,7 @@ class MemeCodeApp(App[None]):
                 raise agent.AgentError("El proveedor respondió sin texto.")
             self.call_from_thread(
                 self.write_message, "Prueba de conexión",
-                f"Conexión correcta. Modelo: {settings['MEMECODE_MODEL']}\nRespuesta: {answer}",
+                f"Conexión correcta. Modelo utilizado: {message.get('_memecode_model', settings['MEMECODE_MODEL'])}\nRespuesta: {answer}",
                 "system-message",
             )
         except Exception as exc:

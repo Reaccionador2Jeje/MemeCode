@@ -96,27 +96,32 @@ memecode "Inspect this project and explain its structure"
 
 ## Models and connections — free first
 
-MemeCode starts without credentials and has **OpenRouter Free Router** (`openrouter/free`) selected by default. In the terminal UI type **`/models`**, **`/connections`** or **`/setup`** to choose a preset. No endpoint or model ID needs to be typed for the fixed presets.
+MemeCode starts without credentials and selects **AI Horde · Automatic** (`horde:auto`) by default. Type a task directly after opening MemeCode; there is no API-key, login or payment step. This is the officially supported anonymous AI Horde chat API, not an OpenCode client or proxy.
+
+In the terminal UI type **`/models`**, **`/connections`** or **`/setup`** to choose a connection. Select **Ver modelos anónimos en línea** to fetch the volunteer network's current catalog and choose a specific tool-capable model. Automatic mode resolves an available coding model at the beginning of each task and keeps it for that task. The local Neural engine remains separate.
 
 | Connection | Cost mode | Requirements |
 | --- | --- | --- |
+| AI Horde Automatic / online catalog | Free, anonymous community inference | Internet only; available volunteer model and quota |
 | OpenRouter Free Router, Gemma 4 31B, Gemma 4 26B, any `:free` ID | Free variants, rate limited | OpenRouter API key |
 | Groq GPT-OSS 20B, GPT-OSS 120B, Qwen 3.8 27B | Free account quota; must confirm no active billing | Groq Free API key |
 | Ollama Qwen3 1.7B / 4B | Local, no per-token API fee | Running Ollama server and model already downloaded |
 | OpenRouter Pro, OpenAI, Anthropic, Gemini, custom API | Paid or unverified; explicit opt-in | Provider credentials and exact model ID |
 
-Use a provider account only if you are eligible under its terms. The installer never downloads model weights or creates accounts. Hosted free usage needs your own key and has changing quotas, availability and service terms. In particular, a paid Groq account can charge for these same models. Neither a ChatGPT subscription nor a MemeCode installation includes paid API credits.
+Use a provider account only if you are eligible under its terms. The installer never downloads model weights or creates accounts. AI Horde is an exception to hosted API keys; other hosted free providers need your own key. Free service quotas, availability and terms can change. In particular, a paid Groq account can charge for these same models. Neither a ChatGPT subscription nor a MemeCode installation includes paid API credits.
 
+- **Anonymous service limitations:** AI Horde is delivered by volunteer workers. Anonymous requests have low priority and smaller input/output limits. Long coding tasks may need splitting. MemeCode does not silently retry a queued job or fall back to a paid model. Model availability and response quality are not guaranteed. Task text and tool results go to those workers; use only shareable projects and data.
 - `/test` makes a real small text-only request to the active connection; `/status` shows its mode and endpoint without printing credentials.
 - The free OpenRouter routes keep a zero prompt, completion and request price ceiling, even on compatibility retries. Quota errors stop the request; MemeCode does not automatically switch to a paid model.
 - To select a paid/custom model, enable **Mostrar modelos Pro y conexiones personalizadas**, enter the model ID, and explicitly confirm possible charges.
-- Credentials are saved per API endpoint in the private config and reused when switching between models of the same provider. The UI never fills a saved key into the visible input. An empty legacy OpenAI template is migrated; existing user connections are preserved, but cost-unverified routes need opt-in.
+- Credentials are saved per API endpoint in the private config and reused when switching between models of the same provider. The UI never fills a saved key into the visible input. Unused legacy OpenAI and OpenRouter default templates are migrated to AI Horde; existing user connections are preserved, but cost-unverified routes need opt-in.
 - Hosted agents send task text and approved tool results to the selected API. With Ollama, install the model yourself (e.g. `ollama pull qwen3:1.7b`) and run its local server. MemeCode Neural remains independent.
 
 The CLI supports the same menu and catalog:
 
 ```sh
 memecode models
+memecode --models --online
 memecode setup
 memecode --test-connection
 ```
@@ -125,10 +130,11 @@ Use `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` 
 
 ```dotenv
 MEMECODE_API_KEY=""
-MEMECODE_MODEL="openrouter/free"
-MEMECODE_BASE_URL="https://openrouter.ai/api/v1"
+MEMECODE_MODEL="horde:auto"
+MEMECODE_BASE_URL="https://oai.aihorde.net/v1"
 MEMECODE_ALLOW_PAID="0"
 MEMECODE_CONFIRM_QUOTA="0"
+MEMECODE_CONFIG_VERSION="2"
 ```
 
 The private file is stored outside your project: `%APPDATA%/MemeCode/.env` on Windows, or `$XDG_CONFIG_HOME/memecode/.env` (default: `~/.config/memecode/.env`) on Linux, macOS and Termux. On Unix-like systems it has mode 0600. Never share or commit this file.

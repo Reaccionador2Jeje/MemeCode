@@ -24,9 +24,10 @@ except ImportError:
     from runtime.host_bridge import MAX_OUTPUT_CHARS, WorkspaceError, list_files, read_file, run_command, safe_path, workspace_root, write_file
 
 try:
-    from . import providers
+    from . import providers, horde
 except ImportError:
     import providers
+    import horde
 
 MAX_STEPS = 8
 MAX_TOOL_RESULT = 12000
@@ -35,13 +36,14 @@ DEFAULT_BASE_URL = providers.DEFAULT_BASE_URL
 DEFAULT_MODEL = providers.DEFAULT_MODEL
 CONFIG_EXAMPLE = """# MemeCode private provider configuration.
 MEMECODE_API_KEY=""
-MEMECODE_MODEL="openrouter/free"
-MEMECODE_BASE_URL="https://openrouter.ai/api/v1"
+MEMECODE_MODEL="horde:auto"
+MEMECODE_BASE_URL="https://oai.aihorde.net/v1"
 MEMECODE_ALLOW_PAID="0"
 MEMECODE_CONFIRM_QUOTA="0"
+MEMECODE_CONFIG_VERSION="2"
 """
 CONFIG_KEYS = ("MEMECODE_API_KEY", "MEMECODE_MODEL", "MEMECODE_BASE_URL",
-               "MEMECODE_ALLOW_PAID", "MEMECODE_CONFIRM_QUOTA", "MEMECODE_CONNECTIONS")
+               "MEMECODE_ALLOW_PAID", "MEMECODE_CONFIRM_QUOTA", "MEMECODE_CONNECTIONS", "MEMECODE_CONFIG_VERSION")
 
 
 def config_file() -> Path:
@@ -55,7 +57,7 @@ def config_file() -> Path:
 def _defaults() -> dict[str, str]:
     return {"MEMECODE_API_KEY": "", "MEMECODE_MODEL": DEFAULT_MODEL,
             "MEMECODE_BASE_URL": DEFAULT_BASE_URL, "MEMECODE_ALLOW_PAID": "0",
-            "MEMECODE_CONFIRM_QUOTA": "0", "MEMECODE_CONNECTIONS": "{}"}
+            "MEMECODE_CONFIRM_QUOTA": "0", "MEMECODE_CONNECTIONS": "{}", "MEMECODE_CONFIG_VERSION": "2"}
 
 
 def _read_config(path: Path) -> dict[str, str]:
@@ -139,7 +141,7 @@ def save_provider_config(values: dict[str, str], *, forget_key: bool = False) ->
     cache = _connection_cache(previous)
     identity = providers.endpoint_id(settings["MEMECODE_BASE_URL"])
     supplied = settings["MEMECODE_API_KEY"].strip()
-    if forget_key or providers.tier_for(settings["MEMECODE_MODEL"], settings["MEMECODE_BASE_URL"]) == "local":
+    if forget_key or providers.tier_for(settings["MEMECODE_MODEL"], settings["MEMECODE_BASE_URL"]) in {"local", "anonymous"}:
         cache.pop(identity, None)
         supplied = ""
     elif supplied:
@@ -162,13 +164,22 @@ def setup_provider_config(*, interactive: bool = True, force: bool = False) -> d
             example.chmod(0o600)
     if not path.exists():
         _write_config(path, _defaults())
-    values = {**_defaults(), **_read_config(path)}
-    # Previous releases generated an empty OpenAI configuration by default.
-    # Migrate only that unconfigured template; never replace a user connection.
-    if (not values["MEMECODE_API_KEY"] and values["MEMECODE_MODEL"] == "gpt-4o-mini"
-            and values["MEMECODE_BASE_URL"] == providers.OPENAI_URL
-            and values["MEMECODE_ALLOW_PAID"] != "1"):
-        values.update({"MEMECODE_MODEL": DEFAULT_MODEL, "MEMECODE_BASE_URL": DEFAULT_BASE_URL})
+    raw_values = _read_config(path)
+    values = {**_defaults(), **raw_values}
+    # Migrate ONLY unused templates from old releases, not a deliberately
+    # selected OpenRouter profile or a connection with an existing credential.
+    legacy_template = (values["MEMECODE_MODEL"], values["MEMECODE_BASE_URL"]) in {
+        ("gpt-4o-mini", providers.OPENAI_URL),
+        (providers.OPENROUTER_FREE_MODEL, providers.OPENROUTER_URL),
+    }
+    if raw_values.get("MEMECODE_CONFIG_VERSION") != "2":
+        has_key = bool(saved_provider_key(values["MEMECODE_BASE_URL"], values)
+                       or providers.environment_key(values["MEMECODE_BASE_URL"], os.environ))
+        paired_env = (os.environ.get("MEMECODE_BASE_URL") == values["MEMECODE_BASE_URL"]
+                      and bool(os.environ.get("MEMECODE_API_KEY")))
+        if legacy_template and not has_key and not paired_env and values["MEMECODE_ALLOW_PAID"] != "1":
+            values.update({"MEMECODE_MODEL": DEFAULT_MODEL, "MEMECODE_BASE_URL": DEFAULT_BASE_URL})
+        values["MEMECODE_CONFIG_VERSION"] = "2"
         _write_config(path, values)
     if not interactive or (not providers.validation_error(values) and not force):
         return values
@@ -179,9 +190,21 @@ def setup_provider_config(*, interactive: bool = True, force: bool = False) -> d
         choices = [p for p in providers.PRESETS if p.tier != "pro"]
         for i, preset in enumerate(choices, 1):
             print(f"  {i}. [{providers.TIER_LABELS[preset.tier]}] {preset.label}")
+        print("  a. Modelos anónimos disponibles ahora (consulta el catálogo de AI Horde)")
         print("  0. Pro / conexión personalizada (posibles cargos)")
         selected = input("Opción [1]: ").strip() or "1"
-        if selected == "0":
+        if selected.lower() == "a":
+            try:
+                choices = [providers.horde_model_preset(m) for m in horde.discover()
+                           if m.supports_tools and m.context >= 8192 and m.max_output >= 512]
+            except horde.HordeError as exc:
+                raise AgentError(str(exc)) from exc
+            if not choices:
+                raise AgentError("No hay modelos comunitarios de programación disponibles ahora.")
+            for i, preset in enumerate(choices, 1):
+                print(f"  {i}. {preset.label} — {preset.model}")
+            selected = input("Opción anónima: ").strip()
+        elif selected == "0":
             choices = [p for p in providers.PRESETS if p.tier == "pro"]
             for i, preset in enumerate(choices, 1):
                 print(f"  {i}. {preset.label}")
@@ -212,7 +235,7 @@ def setup_provider_config(*, interactive: bool = True, force: bool = False) -> d
             quota = "1"
         if preset.key_page:
             print("Obtén tu clave en:", preset.key_page)
-        key = "" if providers.is_local_endpoint(base_url) else getpass.getpass(
+        key = "" if providers.keyless_endpoint(base_url) else getpass.getpass(
             "API key (oculta; Enter conserva la guardada para esta URL): ").strip()
         result = save_provider_config({"MEMECODE_API_KEY": key, "MEMECODE_MODEL": model,
                                        "MEMECODE_BASE_URL": base_url, "MEMECODE_ALLOW_PAID": allow_paid,
@@ -242,7 +265,7 @@ def provider_settings(*, interactive: bool = False, model: str | None = None,
         pass
     key = explicit_key or providers.environment_key(url, os.environ) or cached_key
     try:
-        if providers.tier_for(selected_model, url) == "local":
+        if providers.tier_for(selected_model, url) in {"local", "anonymous"}:
             key = ""
     except ValueError:
         pass
@@ -773,6 +796,11 @@ def provider_request(messages: list[dict[str,Any]], *, api_key: str, model: str,
     those request-shape incompatibilities; authentication, quota and model
     errors are returned immediately with a readable provider message.
     """
+    if providers.is_horde_endpoint(base_url):
+        try:
+            return horde.complete(messages, model=model, tools=TOOLS if tools_enabled else None)
+        except horde.HordeError as exc:
+            raise AgentError(str(exc)) from exc
     if not api_key.strip() and not providers.is_local_endpoint(base_url):
         raise AgentError("Falta la API key. Configúrala en /setup.")
     if not model.strip():
@@ -917,6 +945,17 @@ def run_agent(task: str, root: Path, *, api_key: str, model: str,
               approval_fn=None, output_fn=None) -> str:
     if not task.strip():
         raise AgentError("Task cannot be empty.")
+    anonymous = providers.is_horde_endpoint(base_url)
+    if anonymous and request_fn is provider_request and model == horde.AUTO_MODEL:
+        try:
+            model = horde.choose_model(tools_enabled=True).id
+        except horde.HordeError as exc:
+            raise AgentError(str(exc)) from exc
+        notice = f"AI Horde: {model} (sin cuenta)."
+        if output_fn is not None:
+            output_fn(notice)
+        else:
+            print(notice, file=sys.stderr)
     messages = [{"role":"system","content":system_prompt},{"role":"user","content":task.strip()}]
     for _ in range(max_steps):
         message = request_fn(messages, api_key=api_key, model=model, base_url=base_url)
@@ -954,7 +993,13 @@ def run_agent(task: str, root: Path, *, api_key: str, model: str,
             except (json.JSONDecodeError, ValueError) as exc:
                 result = f"Invalid tool arguments: {exc}"
             call_id = str(call.get("id") or f"memecode_call_{index}")
-            messages.append({"role":"tool","tool_call_id":call_id,"content":str(result)[:MAX_TOOL_RESULT]})
+            # Anonymous worker requests have smaller input allowances.
+            # Explicitly mark clipped tool results rather than silently losing context.
+            limit = 2400 if anonymous else MAX_TOOL_RESULT
+            result_text = str(result)
+            if anonymous and len(result_text) > limit:
+                result_text = result_text[:limit] + "\n[Resultado truncado por el límite de contexto de AI Horde.]"
+            messages.append({"role":"tool","tool_call_id":call_id,"content":result_text[:MAX_TOOL_RESULT]})
     raise AgentError(f"Agent reached the {max_steps}-step limit without a final answer.")
 
 def run_review_cycle(task: str, root: Path, *, api_key: str, model: str,
@@ -1022,6 +1067,7 @@ def main() -> int:
     parser.add_argument("--base-url",default=None)
     parser.add_argument("--allow-paid",action="store_true",help="Explicitly allow paid/custom API use for this invocation")
     parser.add_argument("--models",action="store_true",help="List built-in free, local and optional paid model connections")
+    parser.add_argument("--online",action="store_true",help="With --models, list currently online anonymous AI Horde models")
     parser.add_argument("--test-connection",action="store_true",help="Send a small real request to the configured model")
     parser.add_argument("--max-steps",type=int,default=MAX_STEPS)
     parser.add_argument("--review",action="store_true",help="Run a bounded review/repair cycle")
@@ -1044,7 +1090,14 @@ def main() -> int:
         if args.models or args.task == "models":
             for preset in providers.PRESETS:
                 print(f"[{providers.TIER_LABELS[preset.tier]}] {preset.label}: {preset.model or '(ID manual)'}")
-            print("Abre /models en el TUI o ejecuta memecode setup para elegir.")
+            if args.online:
+                try:
+                    for entry in horde.discover():
+                        print(f"[SIN CLAVE] {entry.id} | trabajadores: {entry.workers} | "
+                              f"contexto: {entry.context} | herramientas: {'sí' if entry.supports_tools else 'no'}")
+                except horde.HordeError as exc:
+                    raise AgentError(str(exc)) from exc
+            print("Abre /models en el TUI o ejecuta memecode setup para elegir. Usa --models --online para el catálogo activo.")
             return 0
         if args.setup or args.task == "setup":
             setup_provider_config(interactive=True, force=True)
@@ -1066,6 +1119,8 @@ def main() -> int:
         api_key = settings["MEMECODE_API_KEY"]
         model = settings["MEMECODE_MODEL"]
         base_url = settings["MEMECODE_BASE_URL"]
+        if providers.is_horde_endpoint(base_url):
+            print(horde.PRIVACY_NOTICE, file=sys.stderr)
         if args.test_connection:
             message = provider_request([{"role": "user", "content": "Responde exactamente: MemeCode conectado."}],
                                        api_key=api_key, model=model, base_url=base_url, tools_enabled=False)
@@ -1073,6 +1128,8 @@ def main() -> int:
             if not answer:
                 raise AgentError("El proveedor respondió sin texto.")
             print("Conexión correcta:", providers.describe(settings))
+            if message.get("_memecode_model"):
+                print("Modelo utilizado:", message["_memecode_model"])
             print(answer)
             return 0
         # El nucleo .mgo pertenece a la instalacion de MemeCode, no al workspace del usuario.

@@ -197,7 +197,7 @@ class AgentToolTests(unittest.TestCase):
             self.assertTrue(path.is_file())
             self.assertTrue((path.parent / ".env.example").is_file())
             self.assertEqual(values["MEMECODE_API_KEY"], "")
-            self.assertEqual(values["MEMECODE_MODEL"], "openrouter/free")
+            self.assertEqual(values["MEMECODE_MODEL"], "horde:auto")
             if __import__("os").name != "nt":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 

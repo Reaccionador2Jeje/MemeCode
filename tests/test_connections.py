@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from runtime import agent, providers
+from runtime import agent, providers, horde
 def ok_response(payload):
     class Response:
         def __enter__(self):
@@ -42,15 +42,15 @@ class ConnectionTests(unittest.TestCase):
     def test_default_is_free_and_does_not_request_network(self):
         with patch("runtime.agent.urllib.request.urlopen") as network:
             settings = agent.provider_settings()
-        self.assertEqual(settings["MEMECODE_MODEL"], "openrouter/free")
+        self.assertEqual(settings["MEMECODE_MODEL"], horde.AUTO_MODEL)
         self.assertEqual(settings["MEMECODE_ALLOW_PAID"], "0")
-        self.assertIn("Falta la API key", providers.validation_error(settings))
+        self.assertFalse(providers.validation_error(settings))
         network.assert_not_called()
 
     def test_only_empty_legacy_template_migrates(self):
-        agent._write_config(agent.config_file(), connection("gpt-4o-mini", providers.OPENAI_URL))
+        agent._write_config(agent.config_file(), {**connection("gpt-4o-mini", providers.OPENAI_URL), "MEMECODE_CONFIG_VERSION": "1"})
         self.assertEqual(agent.provider_settings()["MEMECODE_MODEL"], providers.DEFAULT_MODEL)
-        agent._write_config(agent.config_file(), connection("gpt-4o-mini", providers.OPENAI_URL, "legacy"))
+        agent._write_config(agent.config_file(), {**connection("gpt-4o-mini", providers.OPENAI_URL, "legacy"), "MEMECODE_CONFIG_VERSION": "1"})
         settings = agent.provider_settings()
         self.assertEqual(settings["MEMECODE_API_KEY"], "legacy")
         self.assertIn("autoriza Pro", providers.validation_error(settings))
@@ -101,6 +101,7 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(agent.config_file().stat().st_mode & 0o777, 0o600)
 
     def test_provider_environment_keys_are_scoped(self):
+        agent.save_provider_config(connection("openrouter/free", providers.OPENROUTER_URL))
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "router", "GROQ_API_KEY": "groq",
                                     "MEMECODE_API_KEY": "unscoped"}):
             self.assertEqual(agent.provider_settings()["MEMECODE_API_KEY"], "router")
@@ -128,17 +129,17 @@ class ConnectionTests(unittest.TestCase):
             http_error(400, "temperature unsupported"), reply
         ]) as request:
             agent.provider_request([{"role": "user", "content": "hello"}], api_key="router",
-                model=providers.DEFAULT_MODEL, base_url=providers.OPENROUTER_URL)
+                model=providers.OPENROUTER_FREE_MODEL, base_url=providers.OPENROUTER_URL)
         self.assertEqual(request.call_count, 2)
         for call in request.call_args_list:
             body = json.loads(call.args[0].data)
-            self.assertEqual(body["model"], providers.DEFAULT_MODEL)
+            self.assertEqual(body["model"], providers.OPENROUTER_FREE_MODEL)
             self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
 
     def test_quota_error_does_not_switch_models(self):
         with patch("runtime.agent.urllib.request.urlopen", side_effect=http_error(429, "quota exhausted")) as network:
             with self.assertRaisesRegex(agent.AgentError, "429"):
-                agent.provider_request([], api_key="key", model=providers.DEFAULT_MODEL,
+                agent.provider_request([], api_key="key", model=providers.OPENROUTER_FREE_MODEL,
                                        base_url=providers.OPENROUTER_URL)
         self.assertEqual(network.call_count, 1)
 
@@ -183,7 +184,7 @@ class ProviderTUITests(unittest.IsolatedAsyncioTestCase):
                 screen = app.screen
                 self.assertIsInstance(screen, ProviderScreen)
                 select = screen.query_one("#preset", Select)
-                self.assertEqual(select.value, "free-auto")
+                self.assertEqual(select.value, "horde-auto")
                 screen.query_one("#show-pro", Checkbox).value = True
                 await pilot.pause()
                 select.value = "pro-openai"
@@ -194,7 +195,7 @@ class ProviderTUITests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(app.screen, screen)  # No explicit consent.
                 screen.query_one("#show-pro", Checkbox).value = False
                 await pilot.pause()
-                self.assertEqual(select.value, "free-auto")
+                self.assertEqual(select.value, "horde-auto")
                 select.value = "ollama-small"
                 await pilot.pause()
                 screen.query_one("#save", Button).press()
