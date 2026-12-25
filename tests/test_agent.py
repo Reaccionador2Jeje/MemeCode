@@ -197,7 +197,7 @@ class AgentToolTests(unittest.TestCase):
             self.assertTrue(path.is_file())
             self.assertTrue((path.parent / ".env.example").is_file())
             self.assertEqual(values["MEMECODE_API_KEY"], "")
-            self.assertEqual(values["MEMECODE_MODEL"], "gpt-4o-mini")
+            self.assertEqual(values["MEMECODE_MODEL"], "openrouter/free")
             if __import__("os").name != "nt":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
@@ -205,7 +205,7 @@ class AgentToolTests(unittest.TestCase):
         import os
         from runtime.agent import _write_config, provider_settings, config_file
         config_home = self.root / "config"
-        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config_home), "MEMECODE_API_KEY": "env-key"}, clear=False):
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config_home), "MEMECODE_API_KEY": "env-key", "MEMECODE_BASE_URL": "https://example.test/v1"}, clear=False):
             path = config_file()
             _write_config(path, {"MEMECODE_API_KEY": "file-key", "MEMECODE_MODEL": "sample-model", "MEMECODE_BASE_URL": "https://example.test/v1"})
             settings = provider_settings()

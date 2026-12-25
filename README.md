@@ -94,34 +94,46 @@ memecode uninstall
 memecode "Inspect this project and explain its structure"
 ```
 
-## Optional API setup
+## Models and connections — free first
 
-MemeCode opens its terminal UI without requiring a model or API key. The provider configuration is optional during installation and first launch. In the TUI, use `/setup` to configure a provider, or run this command from a regular terminal:
+MemeCode starts without credentials and has **OpenRouter Free Router** (`openrouter/free`) selected by default. In the terminal UI type **`/models`**, **`/connections`** or **`/setup`** to choose a preset. No endpoint or model ID needs to be typed for the fixed presets.
+
+| Connection | Cost mode | Requirements |
+| --- | --- | --- |
+| OpenRouter Free Router, Gemma 4 31B, Gemma 4 26B, any `:free` ID | Free variants, rate limited | OpenRouter API key |
+| Groq GPT-OSS 20B, GPT-OSS 120B, Qwen 3.8 27B | Free account quota; must confirm no active billing | Groq Free API key |
+| Ollama Qwen3 1.7B / 4B | Local, no per-token API fee | Running Ollama server and model already downloaded |
+| OpenRouter Pro, OpenAI, Anthropic, Gemini, custom API | Paid or unverified; explicit opt-in | Provider credentials and exact model ID |
+
+Use a provider account only if you are eligible under its terms. The installer never downloads model weights or creates accounts. Hosted free usage needs your own key and has changing quotas, availability and service terms. In particular, a paid Groq account can charge for these same models. Neither a ChatGPT subscription nor a MemeCode installation includes paid API credits.
+
+- `/test` makes a real small text-only request to the active connection; `/status` shows its mode and endpoint without printing credentials.
+- The free OpenRouter routes keep a zero prompt, completion and request price ceiling, even on compatibility retries. Quota errors stop the request; MemeCode does not automatically switch to a paid model.
+- To select a paid/custom model, enable **Mostrar modelos Pro y conexiones personalizadas**, enter the model ID, and explicitly confirm possible charges.
+- Credentials are saved per API endpoint in the private config and reused when switching between models of the same provider. The UI never fills a saved key into the visible input. An empty legacy OpenAI template is migrated; existing user connections are preserved, but cost-unverified routes need opt-in.
+- Hosted agents send task text and approved tool results to the selected API. With Ollama, install the model yourself (e.g. `ollama pull qwen3:1.7b`) and run its local server. MemeCode Neural remains independent.
+
+The CLI supports the same menu and catalog:
 
 ```sh
+memecode models
 memecode setup
+memecode --test-connection
 ```
 
-The TUI also works before a provider is configured; you can browse its interface and set up the provider later. Use `/test` inside the TUI to verify the API key, model ID, endpoint, and a real text response before asking the agent to edit a project.
-
-MemeCode detects three API protocols from the base URL:
-- **OpenAI-compatible Chat Completions** (OpenAI, OpenRouter, Groq, Together, DeepSeek and compatible gateways): use the provider's API root, usually ending in `/v1`.
-- **Anthropic Messages API**: use `https://api.anthropic.com/v1`.
-- **Google Gemini generateContent API**: use `https://generativelanguage.googleapis.com/v1beta`.
-
-Use the exact model ID shown by the provider dashboard. MemeCode retries compatible request formats when a model rejects optional temperature or tool-calling parameters. If a model only supports text generation, it falls back to text-only mode and clearly warns that no project files or commands were executed. See [docs/PROVIDERS.md](docs/PROVIDERS.md) for setup examples and troubleshooting.
-
-The configuration uses these exact variable names:
+Use `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` for provider-specific environment keys. Explicit environment URL/model overrides take priority; if using the generic `MEMECODE_API_KEY`, pair it with `MEMECODE_BASE_URL` so it cannot be forwarded automatically to other providers.
 
 ```dotenv
-MEMECODE_API_KEY="your-real-api-key"
-MEMECODE_MODEL="gpt-4o-mini"
-MEMECODE_BASE_URL="https://api.openai.com/v1"
+MEMECODE_API_KEY=""
+MEMECODE_MODEL="openrouter/free"
+MEMECODE_BASE_URL="https://openrouter.ai/api/v1"
+MEMECODE_ALLOW_PAID="0"
+MEMECODE_CONFIRM_QUOTA="0"
 ```
 
-The private file is stored outside your project: `%APPDATA%\\MemeCode\\.env` on Windows, or `$XDG_CONFIG_HOME/memecode/.env` (default: `~/.config/memecode/.env`) on Termux, Linux, and macOS. On Unix-like systems its permissions are restricted to the current user. Environment variables with the same names override the file.
+The private file is stored outside your project: `%APPDATA%/MemeCode/.env` on Windows, or `$XDG_CONFIG_HOME/memecode/.env` (default: `~/.config/memecode/.env`) on Linux, macOS and Termux. On Unix-like systems it has mode 0600. Never share or commit this file.
 
-Installers do not ask for a model or API key. The model and key are requested only when you explicitly open `/setup` in the TUI or run `memecode setup`. The root `.env.example` is only a template. Never put a real key in a repository, share it, or commit `.env`. API use may cost money depending on the provider; check its pricing and model availability.
+MemeCode supports OpenAI-compatible Chat Completions, native Anthropic Messages, and native Gemini generateContent. It retries incompatible optional request parameters, and clearly warns if a model only supports text rather than agent tools. See [docs/PROVIDERS.md](docs/PROVIDERS.md) for detailed configuration and diagnostics.
 
 ## Experimental local model: MemeCode Neural
 

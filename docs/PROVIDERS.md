@@ -1,5 +1,22 @@
 # Model providers and troubleshooting
 
+## Free-first model catalog
+
+Open MemeCode and use `/models`, `/connections` or `/setup`. Presets configure the exact API URL and model ID; only the user's API key (for hosted connections) is needed. The default is OpenRouter's `openrouter/free`. Free model availability is not guaranteed, and hosted APIs can have rate limits and eligibility restrictions.
+
+| Mode | Models | Account / setup |
+| --- | --- | --- |
+| GRATIS | `openrouter/free`, `google/gemma-4-31b-it:free`, `google/gemma-4-26b-a4b-it:free`, other exact `:free` IDs | [OpenRouter keys](https://openrouter.ai/settings/keys) · [free models](https://openrouter.ai/collections/free-models/) |
+| CUOTA FREE | `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b` | [Groq keys](https://console.groq.com/keys) · [free-plan limits](https://console.groq.com/docs/rate-limits). Confirm you use a Free account with no billing. |
+| LOCAL | `qwen3:1.7b`, `qwen3:4b` | [Ollama](https://ollama.com/library/qwen3), running on local port 11434 with the selected model downloaded. No hosted API key needed. |
+| PRO / unknown | OpenRouter paid, OpenAI, Anthropic, Gemini, custom OpenAI-compatible API | Enable Pro explicitly and confirm possible costs. The model ID is chosen manually. |
+
+OpenRouter free requests include a zero prompt, completion and per-request price limit; MemeCode never falls back to a paid model after a quota failure. The automatic router may choose a different free model between requests; for longer coding tasks use a fixed free model if available. Groq quotas depend on account status, and MemeCode cannot verify whether billing is enabled. Gemini can have account-dependent free quotas but is treated as cost-unverified in this catalog. The local options need sufficient RAM, disk space and CPU/GPU resources; MemeCode does not install or download Ollama automatically.
+
+Use `memecode models` to list presets and `memecode setup` for the CLI chooser. Use `memecode --test-connection` to test from a regular terminal. To run a paid custom CLI override for one invocation, explicitly pass `--allow-paid` along with the model and URL. A quota preset requires confirmation via setup or `MEMECODE_CONFIRM_QUOTA=1` for a Free account.
+
+The selected connection and per-endpoint keys are stored in a private .env file. Changing providers will not copy the previous provider's saved key. A blank key field retains the key for the selected URL; use the forget-key checkbox to remove it. Environment credentials may still apply even after deleting a saved key. Prefer the provider-specific environment variables, or explicitly pair generic `MEMECODE_API_KEY` with `MEMECODE_BASE_URL`. Environment values take precedence. Existing paid configurations are preserved but blocked until enabled explicitly.
+
 MemeCode selects its API protocol from the configured **API base URL**. Use the exact model identifier from the provider dashboard; a model's marketing name is not always its API ID.
 
 ## Supported protocols
@@ -33,9 +50,9 @@ MemeCode uses the native `generateContent` API and converts function declaration
 ## Test before coding
 
 1. Open MemeCode.
-2. Type `/setup` and enter the provider's base URL, exact model ID, and API key.
-3. Save the configuration.
-4. Type `/test`.
+2. Type `/models` and select a preset; enter the provider key if required.
+3. Save the connection and check the mode displayed at the top of the UI.
+4. Type `/test` to send a real request (paid/custom connections may incur charges).
 
 The connection test sends a small text-only request. It checks the endpoint, authentication, model access, and response format without running project tools.
 

@@ -1,6 +1,7 @@
 """Textual terminal interface for MemeCode."""
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -9,12 +10,13 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Input, Label, Static
+from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Select, Static
 
 try:
-    from . import agent
+    from . import agent, providers
 except ImportError:
     import agent
+    import providers
 
 
 class ApprovalScreen(ModalScreen[bool]):
@@ -44,49 +46,143 @@ class ApprovalScreen(ModalScreen[bool]):
 
 
 class ProviderScreen(ModalScreen[dict[str, str] | None]):
+    """Choose a built-in free/local connection or deliberately unlock Pro."""
     CSS = """
     ProviderScreen { align: center middle; }
-    #provider-box { width: 92%; max-width: 70; height: auto; border: round $accent; padding: 1 2; background: $surface; }
+    #provider-box { width: 94%; max-width: 78; height: 92%; max-height: 32; border: round $accent; padding: 1 2; background: $surface; }
+    #provider-fields { height: 1fr; }
     #provider-actions { height: 3; align-horizontal: right; }
+    #provider-note { height: auto; color: $text-muted; margin: 1 0; }
+    #key-note { height: auto; color: $text-muted; }
     """
 
     def __init__(self) -> None:
         super().__init__()
-        self.values = agent._read_config(agent.config_file())
+        self.values = agent.setup_provider_config(interactive=False)
+        self.initial = providers.preset_for(self.values["MEMECODE_MODEL"], self.values["MEMECODE_BASE_URL"])
+        self.active_id = self.initial.id
+        self.show_pro = self.initial.tier == "pro"
+
+    @staticmethod
+    def options(show_pro: bool):
+        return [(f"[{providers.TIER_LABELS[p.tier]}] {p.label}", p.id)
+                for p in providers.PRESETS if show_pro or p.tier != "pro"]
 
     def compose(self) -> ComposeResult:
         with Container(id="provider-box"):
-            yield Label("Configuración del proveedor (opcional)")
-            yield Static("El protocolo se detecta automáticamente según la URL: OpenAI-compatible, Anthropic o Gemini. Usa /test después de guardar.")
-            yield Label("Modelo")
-            yield Input(value=self.values.get("MEMECODE_MODEL", "gpt-4o-mini"), id="model")
-            yield Label("API base URL (detección automática)")
-            yield Input(value=self.values.get("MEMECODE_BASE_URL", agent.DEFAULT_BASE_URL), id="base-url")
-            yield Label("API key (entrada oculta)")
-            yield Input(value=self.values.get("MEMECODE_API_KEY", ""), password=True, id="api-key")
+            yield Label("Modelos y conexiones")
+            with VerticalScroll(id="provider-fields"):
+                yield Checkbox("Mostrar modelos Pro y conexiones personalizadas", value=self.show_pro, id="show-pro")
+                yield Select(self.options(self.show_pro), value=self.active_id, allow_blank=False, id="preset")
+                yield Static("", id="provider-note", markup=False)
+                yield Label("Modelo (ID API)")
+                yield Input(id="model")
+                yield Label("URL base")
+                yield Input(id="base-url")
+                yield Label("API key (oculta; no se muestra la guardada)")
+                yield Input(password=True, id="api-key")
+                yield Static("", id="key-note", markup=False)
+                yield Checkbox("Eliminar clave guardada de esta conexión", id="forget-key")
+                yield Checkbox("Confirmo las condiciones indicadas arriba", id="consent")
             with Horizontal(id="provider-actions"):
                 yield Button("Cancelar", id="cancel")
                 yield Button("Guardar", id="save", variant="primary")
+
+    def on_mount(self) -> None:
+        self.apply_preset(self.initial, restore=True)
+
+    def apply_preset(self, preset: providers.Preset, *, restore: bool = False) -> None:
+        self.active_id = preset.id
+        model_input = self.query_one("#model", Input)
+        url_input = self.query_one("#base-url", Input)
+        model_input.value = self.values["MEMECODE_MODEL"] if restore and preset.editable_model else preset.model
+        url_input.value = self.values["MEMECODE_BASE_URL"] if restore and preset.editable_url else preset.url
+        model_input.disabled = not preset.editable_model
+        url_input.disabled = not preset.editable_url
+        self.query_one("#api-key", Input).value = ""
+        self.query_one("#forget-key", Checkbox).value = False
+        self.query_one("#api-key", Input).disabled = preset.tier == "local"
+        self.query_one("#forget-key", Checkbox).disabled = preset.tier == "local"
+        consent = self.query_one("#consent", Checkbox)
+        consent.display = preset.tier in {"pro", "quota"}
+        consent.value = False
+        note = preset.description
+        if preset.tier == "pro":
+            note += " Puede generar cargos. Confirma para habilitarlo."
+        if preset.key_page:
+            note += "\nClave: " + preset.key_page
+        self.query_one("#provider-note", Static).update(note)
+        self.update_key_note()
+
+    def update_key_note(self) -> None:
+        url = self.query_one("#base-url", Input).value
+        if providers.is_local_endpoint(url):
+            note = "Servidor local: no requiere API key."
+        elif agent.saved_provider_key(url, self.values):
+            note = "Hay una clave guardada para esta URL. Deja el campo vacío para conservarla."
+        elif providers.environment_key(url, os.environ):
+            note = "Se encontró una clave en el entorno para este proveedor."
+        else:
+            note = "Introduce tu clave o guarda la conexión para añadirla más tarde."
+        self.query_one("#key-note", Static).update(note)
+
+    @on(Checkbox.Changed, "#show-pro")
+    def toggle_pro(self, event: Checkbox.Changed) -> None:
+        if event.value == self.show_pro:
+            return
+        self.show_pro = event.value
+        select = self.query_one("#preset", Select)
+        previous = self.active_id
+        if not self.show_pro and providers.PRESET_BY_ID[previous].tier == "pro":
+            previous = "free-auto"
+        select.set_options(self.options(self.show_pro))
+        select.value = previous
+        # set_options resets the selection. Apply immediately, even if it is
+        # the same value, so model and URL never remain from a hidden tier.
+        self.apply_preset(providers.PRESET_BY_ID[previous], restore=previous == self.initial.id)
+
+    @on(Select.Changed, "#preset")
+    def select_preset(self, event: Select.Changed) -> None:
+        if not isinstance(event.value, str) or event.value not in providers.PRESET_BY_ID:
+            return
+        if event.value == self.active_id:
+            return
+        self.apply_preset(providers.PRESET_BY_ID[event.value], restore=event.value == self.initial.id)
+
+    @on(Input.Changed, "#base-url")
+    def change_url(self, event: Input.Changed) -> None:
+        self.update_key_note()
 
     @on(Button.Pressed)
     def choose(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
             self.dismiss(None)
             return
+        preset = providers.PRESET_BY_ID[self.active_id]
         model = self.query_one("#model", Input).value.strip()
         base_url = self.query_one("#base-url", Input).value.strip()
         key = self.query_one("#api-key", Input).value.strip()
-        if not model or any(char.isspace() for char in model):
-            self.app.notify("El modelo no puede estar vacío ni contener espacios.", severity="error")
+        consent = self.query_one("#consent", Checkbox).value
+        try:
+            tier = providers.tier_for(model, base_url)
+        except ValueError as exc:
+            self.app.notify(str(exc), severity="error")
             return
-        if not base_url.startswith(("https://", "http://")):
-            self.app.notify("La URL debe comenzar con https:// o http://.", severity="error")
+        if preset.tier != "pro" and tier != preset.tier:
+            self.app.notify("Este ID no pertenece a la modalidad elegida.", severity="error")
             return
-        self.dismiss({
-            "MEMECODE_MODEL": model,
-            "MEMECODE_BASE_URL": base_url.rstrip("/"),
-            "MEMECODE_API_KEY": key,
-        })
+        values = {
+            "MEMECODE_MODEL": model, "MEMECODE_BASE_URL": base_url,
+            "MEMECODE_API_KEY": "" if tier == "local" else key,
+            "MEMECODE_ALLOW_PAID": "1" if tier == "pro" and self.show_pro and consent else "0",
+            "MEMECODE_CONFIRM_QUOTA": "1" if tier == "quota" and consent else "0",
+            "_forget_key": "1" if self.query_one("#forget-key", Checkbox).value else "0",
+        }
+        error = providers.validation_error(values, require_key=False)
+        if error:
+            self.app.notify(error, severity="error")
+            return
+        self.dismiss(values)
 
 
 class MemeCodeApp(App[None]):
@@ -100,6 +196,7 @@ class MemeCodeApp(App[None]):
     .user-message { border-left: solid $success; }
     .agent-message { border-left: solid $accent; }
     .system-message { border-left: solid $warning; color: $text-muted; }
+    #connection-status { height: auto; padding: 0 2; color: $text-muted; }
     #prompt { dock: bottom; margin: 0 1 1 1; }
     """
 
@@ -110,18 +207,28 @@ class MemeCodeApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
+        yield Static("", id="connection-status", markup=False)
         yield VerticalScroll(id="messages")
-        yield Input(placeholder="Escribe una tarea…  (/setup, /test, /help, /exit)", id="prompt")
+        yield Input(placeholder="Escribe una tarea…  (/models, /test, /help, /exit)", id="prompt")
         yield Footer()
 
     def on_mount(self) -> None:
         self.write_message("Sistema", f"Workspace: {Path(self.workspace).expanduser().resolve()}", "system-message")
-        settings = agent.provider_settings(interactive=False)
-        if settings.get("MEMECODE_API_KEY"):
-            self.write_message("Sistema", "Proveedor configurado. ¡Listo para trabajar!", "system-message")
+        settings = self.refresh_connection_status()
+        error = providers.validation_error(settings)
+        if error:
+            self.write_message("Sistema", "Modelo preconfigurado: " + providers.describe(settings) + "\n"
+                               + error + " Usa /models para elegir una conexión.", "system-message")
         else:
-            self.write_message("Sistema", "No hay proveedor configurado. Usa /setup para añadir uno; la configuración no es necesaria para abrir MemeCode.", "system-message")
+            self.write_message("Sistema", "Conexión configurada. Usa /test para comprobarla antes de trabajar.", "system-message")
         self.query_one("#prompt", Input).focus()
+
+    def refresh_connection_status(self) -> dict[str, str]:
+        settings = agent.provider_settings(interactive=False)
+        error = providers.validation_error(settings)
+        self.query_one("#connection-status", Static).update(
+            providers.describe(settings) + (" · requiere configuración" if error else " · configurado"))
+        return settings
 
     def write_message(self, author: str, message: str, css_class: str) -> None:
         panel = self.query_one("#messages", VerticalScroll)
@@ -138,21 +245,28 @@ class MemeCodeApp(App[None]):
             self.exit()
             return
         if task.lower() == "/help":
-            self.write_message("Sistema", "Escribe una tarea para el agente. /setup configura el proveedor, /test comprueba la conexión, /clear limpia el chat y /exit sale.", "system-message")
+            self.write_message("Sistema", "Escribe una tarea para el agente. /models, /connections o /setup abren el selector. /status muestra la conexión activa; /test la comprueba (envía una petición real); /clear limpia el chat y /exit sale.", "system-message")
             return
         if task.lower() == "/clear":
             await self.query_one("#messages", VerticalScroll).remove_children()
             return
-        if task.lower() == "/setup":
+        if task.lower() in {"/models", "/connections", "/setup", "/model"}:
             self.push_screen(ProviderScreen(), self.save_provider)
+            return
+        if task.lower() == "/status":
+            settings = self.refresh_connection_status()
+            self.write_message("Conexión", providers.describe(settings) + "\n" +
+                               providers.safe_endpoint_label(settings["MEMECODE_BASE_URL"]) + "\n" +
+                               (providers.validation_error(settings) or "Configurada; usa /test para probar acceso."), "system-message")
             return
         if task.lower() == "/test":
             if self.busy:
                 self.notify("Espera a que termine la tarea actual.", severity="warning")
                 return
             settings = agent.provider_settings(interactive=False)
-            if not settings.get("MEMECODE_API_KEY"):
-                self.write_message("Sistema", "Primero configura el proveedor con /setup.", "system-message")
+            error = providers.validation_error(settings)
+            if error:
+                self.write_message("Sistema", error, "system-message")
                 return
             self.write_message("Sistema", "Probando conexión, autenticación y respuesta del modelo…", "system-message")
             self.busy = True
@@ -163,8 +277,9 @@ class MemeCodeApp(App[None]):
             self.notify("Espera a que termine la tarea actual.", severity="warning")
             return
         settings = agent.provider_settings(interactive=False)
-        if not settings.get("MEMECODE_API_KEY"):
-            self.write_message("Sistema", "Falta una API key. Usa /setup para configurarla. La instalación y la TUI funcionan sin ella.", "system-message")
+        error = providers.validation_error(settings)
+        if error:
+            self.write_message("Sistema", error, "system-message")
             return
         self.write_message("Tú", task, "user-message")
         self.busy = True
@@ -175,9 +290,15 @@ class MemeCodeApp(App[None]):
         if values is None:
             return
         try:
-            agent._write_config(agent.config_file(), values)
-            self.write_message("Sistema", "Configuración guardada de forma privada.", "system-message")
-        except OSError as exc:
+            saved = agent.save_provider_config(values, forget_key=values.get("_forget_key") == "1")
+            active = self.refresh_connection_status()
+            message = "Conexión guardada: " + providers.describe(saved)
+            if (active["MEMECODE_MODEL"], active["MEMECODE_BASE_URL"]) != (saved["MEMECODE_MODEL"], saved["MEMECODE_BASE_URL"]):
+                message += "\nLas variables de entorno mantienen activa otra conexión."
+            error = providers.validation_error(active)
+            message += "\n" + (error or "Usa /test para comprobar el acceso.")
+            self.write_message("Sistema", message, "system-message")
+        except (OSError, agent.AgentError) as exc:
             self.notify(f"No se pudo guardar: {exc}", severity="error")
 
     def _show_approval(self, prompt: str, event: threading.Event, decision: dict[str, bool]) -> None:

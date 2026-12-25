@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 import re
@@ -22,16 +23,26 @@ try:
 except ImportError:
     from runtime.host_bridge import MAX_OUTPUT_CHARS, WorkspaceError, list_files, read_file, run_command, safe_path, workspace_root, write_file
 
+try:
+    from . import providers
+except ImportError:
+    import providers
+
 MAX_STEPS = 8
 MAX_TOOL_RESULT = 12000
 GIT_OUTPUT_LIMIT = 12000
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
-
+DEFAULT_BASE_URL = providers.DEFAULT_BASE_URL
+DEFAULT_MODEL = providers.DEFAULT_MODEL
 CONFIG_EXAMPLE = """# MemeCode private provider configuration.
 MEMECODE_API_KEY=""
-MEMECODE_MODEL="gpt-4o-mini"
-MEMECODE_BASE_URL="https://api.openai.com/v1"
+MEMECODE_MODEL="openrouter/free"
+MEMECODE_BASE_URL="https://openrouter.ai/api/v1"
+MEMECODE_ALLOW_PAID="0"
+MEMECODE_CONFIRM_QUOTA="0"
 """
+CONFIG_KEYS = ("MEMECODE_API_KEY", "MEMECODE_MODEL", "MEMECODE_BASE_URL",
+               "MEMECODE_ALLOW_PAID", "MEMECODE_CONFIRM_QUOTA", "MEMECODE_CONNECTIONS")
+
 
 def config_file() -> Path:
     if os.name == "nt":
@@ -39,6 +50,13 @@ def config_file() -> Path:
         return base / "MemeCode" / ".env"
     base = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
     return base / "memecode" / ".env"
+
+
+def _defaults() -> dict[str, str]:
+    return {"MEMECODE_API_KEY": "", "MEMECODE_MODEL": DEFAULT_MODEL,
+            "MEMECODE_BASE_URL": DEFAULT_BASE_URL, "MEMECODE_ALLOW_PAID": "0",
+            "MEMECODE_CONFIRM_QUOTA": "0", "MEMECODE_CONNECTIONS": "{}"}
+
 
 def _read_config(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
@@ -50,26 +68,89 @@ def _read_config(path: Path) -> dict[str, str]:
             continue
         key, value = line.split("=", 1)
         key, value = key.strip(), value.strip()
-        if key in {"MEMECODE_API_KEY", "MEMECODE_MODEL", "MEMECODE_BASE_URL"}:
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        if key not in CONFIG_KEYS:
+            continue
+        if value.startswith('"') and value.endswith('"'):
+            try:
+                decoded = json.loads(value)
+                if isinstance(decoded, str):
+                    value = decoded
+            except json.JSONDecodeError:
                 value = value[1:-1]
-            values[key] = value
+        elif value.startswith("'") and value.endswith("'"):
+            value = value[1:-1]
+        values[key] = value
     return values
+
 
 def _write_config(path: Path, values: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "# MemeCode private provider configuration. Do not share or commit.",
-        "MEMECODE_API_KEY=" + json.dumps(values.get("MEMECODE_API_KEY", "")),
-        "MEMECODE_MODEL=" + json.dumps(values.get("MEMECODE_MODEL", "gpt-4o-mini")),
-        "MEMECODE_BASE_URL=" + json.dumps(values.get("MEMECODE_BASE_URL", DEFAULT_BASE_URL)),
-    ]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    if os.name != "nt":
+    all_values = {**_defaults(), **values}
+    lines = ["# MemeCode private provider configuration. Do not share or commit."]
+    lines.extend(key + "=" + json.dumps(all_values[key], ensure_ascii=False) for key in CONFIG_KEYS)
+    # Create the replacement privately before writing any credential to disk.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write("\n".join(lines) + "\n")
+        if os.name != "nt":
+            temp.chmod(0o600)
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def _connection_cache(values: dict[str, str]) -> dict[str, str]:
+    try:
+        raw = json.loads(values.get("MEMECODE_CONNECTIONS", "{}"))
+        cache = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(raw, dict) else {}
+    except (TypeError, ValueError):
+        cache = {}
+    # Preserve legacy and current keys without sharing them across API endpoints.
+    key = values.get("MEMECODE_API_KEY", "")
+    if key:
         try:
-            path.chmod(0o600)
-        except OSError:
+            cache[providers.endpoint_id(values.get("MEMECODE_BASE_URL", ""))] = key
+        except ValueError:
             pass
+    return cache
+
+
+def saved_provider_key(url: str, values: dict[str, str] | None = None) -> str:
+    try:
+        cache = _connection_cache(_read_config(config_file()) if values is None else values)
+        return cache.get(providers.endpoint_id(url), "")
+    except ValueError:
+        return ""
+
+
+def save_provider_config(values: dict[str, str], *, forget_key: bool = False) -> dict[str, str]:
+    previous = _read_config(config_file())
+    settings = {**_defaults(), **values}
+    try:
+        settings["MEMECODE_BASE_URL"] = providers.normalize_url(settings["MEMECODE_BASE_URL"])
+    except ValueError as exc:
+        raise AgentError(str(exc)) from exc
+    error = providers.validation_error(settings, require_key=False)
+    if error:
+        raise AgentError(error)
+    cache = _connection_cache(previous)
+    identity = providers.endpoint_id(settings["MEMECODE_BASE_URL"])
+    supplied = settings["MEMECODE_API_KEY"].strip()
+    if forget_key or providers.tier_for(settings["MEMECODE_MODEL"], settings["MEMECODE_BASE_URL"]) == "local":
+        cache.pop(identity, None)
+        supplied = ""
+    elif supplied:
+        cache[identity] = supplied
+    else:
+        supplied = cache.get(identity, "")
+    settings["MEMECODE_API_KEY"] = supplied
+    settings["MEMECODE_CONNECTIONS"] = json.dumps(cache, ensure_ascii=False)
+    _write_config(config_file(), settings)
+    return settings
+
 
 def setup_provider_config(*, interactive: bool = True, force: bool = False) -> dict[str, str]:
     path = config_file()
@@ -80,49 +161,100 @@ def setup_provider_config(*, interactive: bool = True, force: bool = False) -> d
         if os.name != "nt":
             example.chmod(0o600)
     if not path.exists():
-        _write_config(path, {"MEMECODE_API_KEY": "", "MEMECODE_MODEL": "gpt-4o-mini", "MEMECODE_BASE_URL": DEFAULT_BASE_URL})
-    values = _read_config(path)
-    if not interactive or (values.get("MEMECODE_API_KEY") and not force):
+        _write_config(path, _defaults())
+    values = {**_defaults(), **_read_config(path)}
+    # Previous releases generated an empty OpenAI configuration by default.
+    # Migrate only that unconfigured template; never replace a user connection.
+    if (not values["MEMECODE_API_KEY"] and values["MEMECODE_MODEL"] == "gpt-4o-mini"
+            and values["MEMECODE_BASE_URL"] == providers.OPENAI_URL
+            and values["MEMECODE_ALLOW_PAID"] != "1"):
+        values.update({"MEMECODE_MODEL": DEFAULT_MODEL, "MEMECODE_BASE_URL": DEFAULT_BASE_URL})
+        _write_config(path, values)
+    if not interactive or (not providers.validation_error(values) and not force):
         return values
-    print("\nMemeCode: configuración del proveedor")
+    print("\nMemeCode: modelos y conexiones")
     print("Archivo privado:", path)
-    print("Paso 1: elige el modelo antes de crear tu API key.")
+    print("Elige un modelo. Los modelos Pro no se activan automáticamente.")
     try:
-        default_model = values.get("MEMECODE_MODEL") or "gpt-4o-mini"
-        model = input("MEMECODE_MODEL [" + default_model + "]: ").strip() or default_model
-        default_url = values.get("MEMECODE_BASE_URL") or DEFAULT_BASE_URL
-        base_url = input("MEMECODE_BASE_URL [" + default_url + "]: ").strip() or default_url
-        if not model or any(ch.isspace() for ch in model):
-            raise AgentError("MEMECODE_MODEL no puede estar vacío ni contener espacios.")
-        if not base_url.startswith(("https://", "http://")):
-            raise AgentError("MEMECODE_BASE_URL debe comenzar con https:// o http://.")
-        print("\nPaso 2: abre esta página y crea una API key:")
-        print("https://platform.openai.com/api-keys")
+        choices = [p for p in providers.PRESETS if p.tier != "pro"]
+        for i, preset in enumerate(choices, 1):
+            print(f"  {i}. [{providers.TIER_LABELS[preset.tier]}] {preset.label}")
+        print("  0. Pro / conexión personalizada (posibles cargos)")
+        selected = input("Opción [1]: ").strip() or "1"
+        if selected == "0":
+            choices = [p for p in providers.PRESETS if p.tier == "pro"]
+            for i, preset in enumerate(choices, 1):
+                print(f"  {i}. {preset.label}")
+            selected = input("Opción Pro: ").strip()
+        if not selected.isdigit() or not 1 <= int(selected) <= len(choices):
+            raise AgentError("Opción de modelo inválida.")
+        preset = choices[int(selected) - 1]
+        model = input("ID del modelo: ").strip() if preset.editable_model else preset.model
+        base_url = input("URL API: ").strip() if preset.editable_url else preset.url
         try:
-            import webbrowser
-            webbrowser.open("https://platform.openai.com/api-keys")
-        except Exception:
-            pass
-        print("Paso 3: copia la key y pégala aquí. La entrada estará oculta.")
-        key = getpass.getpass("MEMECODE_API_KEY: ").strip()
-        if not key:
-            print("No se guardó una key. Vuelve a ejecutar: memecode setup")
-            return values
+            tier = providers.tier_for(model, base_url)
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        if preset.tier != "pro" and tier != preset.tier:
+            raise AgentError("El modelo no coincide con la modalidad seleccionada.")
+        print(preset.description)
+        allow_paid = "0"
+        quota = "0"
+        if tier == "pro":
+            if input("Puede generar cargos. Escribe PRO para autorizar: ").strip() != "PRO":
+                print("Conexión cancelada.")
+                return values
+            allow_paid = "1"
+        elif tier == "quota":
+            if input("Confirma cuenta Groq Free sin facturación [s/N]: ").strip().lower() not in {"s", "si", "sí"}:
+                print("Conexión cancelada.")
+                return values
+            quota = "1"
+        if preset.key_page:
+            print("Obtén tu clave en:", preset.key_page)
+        key = "" if providers.is_local_endpoint(base_url) else getpass.getpass(
+            "API key (oculta; Enter conserva la guardada para esta URL): ").strip()
+        result = save_provider_config({"MEMECODE_API_KEY": key, "MEMECODE_MODEL": model,
+                                       "MEMECODE_BASE_URL": base_url, "MEMECODE_ALLOW_PAID": allow_paid,
+                                       "MEMECODE_CONFIRM_QUOTA": quota})
     except (EOFError, KeyboardInterrupt):
         print("\nConfiguración cancelada.")
         return values
-    values.update({"MEMECODE_API_KEY": key, "MEMECODE_MODEL": model, "MEMECODE_BASE_URL": base_url.rstrip("/")})
-    _write_config(path, values)
-    print("Configuración guardada.")
-    return values
+    print("Conexión guardada:", providers.describe(result))
+    return result
 
-def provider_settings(*, interactive: bool = False) -> dict[str, str]:
+
+def provider_settings(*, interactive: bool = False, model: str | None = None,
+                      base_url: str | None = None, allow_paid: bool = False) -> dict[str, str]:
     values = setup_provider_config(interactive=interactive)
-    return {
-        "MEMECODE_API_KEY": os.environ.get("MEMECODE_API_KEY") or values.get("MEMECODE_API_KEY", ""),
-        "MEMECODE_MODEL": os.environ.get("MEMECODE_MODEL") or values.get("MEMECODE_MODEL", "gpt-4o-mini"),
-        "MEMECODE_BASE_URL": os.environ.get("MEMECODE_BASE_URL") or values.get("MEMECODE_BASE_URL", DEFAULT_BASE_URL),
-    }
+    url = base_url or os.environ.get("MEMECODE_BASE_URL") or values["MEMECODE_BASE_URL"]
+    selected_model = model or os.environ.get("MEMECODE_MODEL") or values["MEMECODE_MODEL"]
+    # A new endpoint must never inherit the key of a different connection.
+    cached_key = saved_provider_key(url, values)
+    # Generic environment credentials must be paired with an explicit URL.
+    # Otherwise changing the selected provider could forward an unrelated key.
+    explicit_key = ""
+    try:
+        env_url = os.environ.get("MEMECODE_BASE_URL", "")
+        if env_url and providers.endpoint_id(env_url) == providers.endpoint_id(url):
+            explicit_key = os.environ.get("MEMECODE_API_KEY", "")
+    except ValueError:
+        pass
+    key = explicit_key or providers.environment_key(url, os.environ) or cached_key
+    try:
+        if providers.tier_for(selected_model, url) == "local":
+            key = ""
+    except ValueError:
+        pass
+    try:
+        same_connection = (providers.endpoint_id(url) == providers.endpoint_id(values["MEMECODE_BASE_URL"])
+                           and selected_model == values["MEMECODE_MODEL"])
+    except ValueError:
+        same_connection = False
+    paid = "1" if allow_paid else os.environ.get("MEMECODE_ALLOW_PAID", values["MEMECODE_ALLOW_PAID"] if same_connection else "0")
+    quota = os.environ.get("MEMECODE_CONFIRM_QUOTA", values["MEMECODE_CONFIRM_QUOTA"] if same_connection else "0")
+    return {"MEMECODE_API_KEY": key, "MEMECODE_MODEL": selected_model, "MEMECODE_BASE_URL": url,
+            "MEMECODE_ALLOW_PAID": paid, "MEMECODE_CONFIRM_QUOTA": quota}
 
 
 class AgentError(Exception):
@@ -641,7 +773,7 @@ def provider_request(messages: list[dict[str,Any]], *, api_key: str, model: str,
     those request-shape incompatibilities; authentication, quota and model
     errors are returned immediately with a readable provider message.
     """
-    if not api_key.strip():
+    if not api_key.strip() and not providers.is_local_endpoint(base_url):
         raise AgentError("Falta la API key. Configúrala en /setup.")
     if not model.strip():
         raise AgentError("Falta el identificador del modelo. Configúralo en /setup.")
@@ -677,7 +809,7 @@ def provider_request(messages: list[dict[str,Any]], *, api_key: str, model: str,
         return message
 
     endpoint = _chat_completions_url(base_url)
-    if not api_key.strip():
+    if not api_key.strip() and not providers.is_local_endpoint(base_url):
         raise AgentError("Falta la API key. Configúrala en /setup.")
     if not model.strip():
         raise AgentError("Falta el identificador del modelo. Configúralo en /setup.")
@@ -695,6 +827,10 @@ def provider_request(messages: list[dict[str,Any]], *, api_key: str, model: str,
             "messages": messages,
             "stream": False,
         }
+        if providers.is_openrouter_free(model, base_url):
+            # Keep zero-price routing even if provider routing changes. There is
+            # intentionally no retry to any paid model or alternate API.
+            body_data["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}}
         if include_tools:
             body_data["tools"] = TOOLS
             body_data["tool_choice"] = "auto"
@@ -704,7 +840,7 @@ def provider_request(messages: list[dict[str,Any]], *, api_key: str, model: str,
             endpoint,
             data=json.dumps(body_data).encode("utf-8"),
             headers={
-                "Authorization": "Bearer " + api_key.strip(),
+                **({"Authorization": "Bearer " + api_key.strip()} if api_key.strip() else {}),
                 "Content-Type": "application/json",
                 "Accept": "application/json",
                 "User-Agent": "MemeCode/0.4",
@@ -776,7 +912,7 @@ def provider_request(messages: list[dict[str,Any]], *, api_key: str, model: str,
 
 
 def run_agent(task: str, root: Path, *, api_key: str, model: str,
-              base_url: str=DEFAULT_BASE_URL, max_steps: int=MAX_STEPS,
+              base_url: str=providers.OPENAI_URL, max_steps: int=MAX_STEPS,
               request_fn=provider_request, system_prompt: str=DEFAULT_SYSTEM_PROMPT,
               approval_fn=None, output_fn=None) -> str:
     if not task.strip():
@@ -822,7 +958,7 @@ def run_agent(task: str, root: Path, *, api_key: str, model: str,
     raise AgentError(f"Agent reached the {max_steps}-step limit without a final answer.")
 
 def run_review_cycle(task: str, root: Path, *, api_key: str, model: str,
-                     base_url: str = DEFAULT_BASE_URL, max_steps: int = MAX_STEPS,
+                     base_url: str = providers.OPENAI_URL, max_steps: int = MAX_STEPS,
                      max_repair_rounds: int = 2, request_fn=provider_request,
                      system_prompt: str = DEFAULT_SYSTEM_PROMPT) -> list[str]:
     """Run bounded review/repair passes; edits and commands remain approval-gated."""
@@ -884,6 +1020,9 @@ def main() -> int:
     parser.add_argument("--workspace",default=".",help="Approved project directory")
     parser.add_argument("--model",default=None)
     parser.add_argument("--base-url",default=None)
+    parser.add_argument("--allow-paid",action="store_true",help="Explicitly allow paid/custom API use for this invocation")
+    parser.add_argument("--models",action="store_true",help="List built-in free, local and optional paid model connections")
+    parser.add_argument("--test-connection",action="store_true",help="Send a small real request to the configured model")
     parser.add_argument("--max-steps",type=int,default=MAX_STEPS)
     parser.add_argument("--review",action="store_true",help="Run a bounded review/repair cycle")
     parser.add_argument("--max-repair-rounds",type=int,default=2,help="Review passes (1-3; default: 2)")
@@ -902,10 +1041,15 @@ def main() -> int:
             for item in records:
                 print(f"\n[{item['timestamp']}] {item['task']}\n{item['result']}")
             return 0
+        if args.models or args.task == "models":
+            for preset in providers.PRESETS:
+                print(f"[{providers.TIER_LABELS[preset.tier]}] {preset.label}: {preset.model or '(ID manual)'}")
+            print("Abre /models en el TUI o ejecuta memecode setup para elegir.")
+            return 0
         if args.setup or args.task == "setup":
             setup_provider_config(interactive=True, force=True)
             return 0
-        if not args.chat and not args.task:
+        if not args.chat and not args.task and not args.test_connection:
             parser.error("provide a task or use --chat")
         if args.chat and not args.plain_chat:
             try:
@@ -913,13 +1057,24 @@ def main() -> int:
             except ImportError:
                 from tui import run_tui
             return run_tui(args.workspace)
-        settings = provider_settings(interactive=False)
-        api_key = settings["MEMECODE_API_KEY"]
-        if not api_key:
-            print("MemeCode: falta MEMECODE_API_KEY. Ejecuta memecode setup.", file=sys.stderr)
+        settings = provider_settings(interactive=False, model=args.model, base_url=args.base_url,
+                                     allow_paid=args.allow_paid)
+        error = providers.validation_error(settings)
+        if error:
+            print("MemeCode: " + error, file=sys.stderr)
             return 2
-        model = args.model or settings["MEMECODE_MODEL"]
-        base_url = args.base_url or settings["MEMECODE_BASE_URL"]
+        api_key = settings["MEMECODE_API_KEY"]
+        model = settings["MEMECODE_MODEL"]
+        base_url = settings["MEMECODE_BASE_URL"]
+        if args.test_connection:
+            message = provider_request([{"role": "user", "content": "Responde exactamente: MemeCode conectado."}],
+                                       api_key=api_key, model=model, base_url=base_url, tools_enabled=False)
+            answer = _response_text(message.get("content"))
+            if not answer:
+                raise AgentError("El proveedor respondió sin texto.")
+            print("Conexión correcta:", providers.describe(settings))
+            print(answer)
+            return 0
         # El nucleo .mgo pertenece a la instalacion de MemeCode, no al workspace del usuario.
         memecode_root = Path(__file__).resolve().parents[1]
         core = load_memingo_core(memecode_root)
